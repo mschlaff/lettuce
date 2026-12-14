@@ -1627,6 +1627,10 @@
       document.body.appendChild(a); a.click(); a.remove();
     } catch { toast("Downloads aren't available here. Use Copy instead."); }
   });
+  // Embedded viewers (iframes) usually block downloads; Copy covers that case.
+  let framed = true;
+  try { framed = window.top !== window; } catch { framed = true; }
+  if (framed) $("downloadMission").hidden = true;
   $("importMission").addEventListener("click", () => $("missionFile").click());
   $("missionFile").addEventListener("change", () => { const f = $("missionFile").files[0]; if (f) loadFile(f); $("missionFile").value = ""; });
 
