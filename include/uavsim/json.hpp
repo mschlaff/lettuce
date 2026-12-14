@@ -32,6 +32,7 @@ public:
     // exists but has the wrong type, so typos in values surface as errors.
     double number(const std::string& key, double fallback) const;
     std::string string(const std::string& key, const std::string& fallback) const;
+    bool boolean(const std::string& key, bool fallback) const;
 };
 
 JsonValue parseJson(const std::string& text);

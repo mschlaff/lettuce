@@ -19,7 +19,9 @@ public:
     explicit Pid(const PidGains& g = {}) : g_(g) {}
 
     // error = setpoint - measurement. `measurement` is used for the D term.
-    double update(double error, double measurement, double dt);
+    // `feedForward` is added before the output limits, so anti-windup sees
+    // the total command and the PID only has to trim what the model misses.
+    double update(double error, double measurement, double dt, double feedForward = 0.0);
     void reset();
 
     const PidGains& gains() const { return g_; }

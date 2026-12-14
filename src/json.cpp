@@ -169,6 +169,13 @@ std::string JsonValue::string(const std::string& key, const std::string& fallbac
     return v->str;
 }
 
+bool JsonValue::boolean(const std::string& key, bool fallback) const {
+    const JsonValue* v = get(key);
+    if (!v || v->type == Type::Null) return fallback;
+    if (v->type != Type::Bool) throw std::runtime_error("\"" + key + "\" must be true or false");
+    return v->b;
+}
+
 JsonValue parseJson(const std::string& text) { return Parser(text).parseDocument(); }
 
 }  // namespace uavsim

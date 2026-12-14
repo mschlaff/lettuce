@@ -42,7 +42,9 @@ struct SimResult {
 class Simulation {
 public:
     Simulation(Aircraft aircraft, Autopilot autopilot, Navigator nav, SimConfig cfg = {})
-        : ac_(std::move(aircraft)), ap_(std::move(autopilot)), nav_(std::move(nav)), cfg_(cfg) {}
+        : ac_(std::move(aircraft)), ap_(std::move(autopilot)), nav_(std::move(nav)), cfg_(cfg) {
+        ap_.setModel(ac_.params());
+    }
 
     // Runs until the mission completes or maxTime is reached.
     // If `csv` is non-null, logs one row per control step.

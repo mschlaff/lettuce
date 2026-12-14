@@ -31,7 +31,8 @@ jobs:
           ./build/uav_sim --dump-mission > m_calm.json
           ./build/uav_sim --wind 6 -3 --dump-mission > m_wind.json
           ./build/uav_sim --wind -4 7 --euler --dump-mission > m_euler.json
-          for m in calm wind euler; do
+          sed 's/"throttleFeedForward": true/"throttleFeedForward": false/' m_calm.json > m_noff.json
+          for m in calm wind euler noff; do
             ./build/uav_sim --mission m_$m.json --replay r_$m.json
             node tools/parity.js m_$m.json r_$m.json
           done

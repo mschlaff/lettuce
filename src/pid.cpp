@@ -4,7 +4,7 @@
 
 namespace uavsim {
 
-double Pid::update(double error, double measurement, double dt) {
+double Pid::update(double error, double measurement, double dt, double feedForward) {
     const double p = g_.kp * error;
 
     // Derivative on measurement: avoids a spike when the setpoint jumps.
@@ -18,7 +18,7 @@ double Pid::update(double error, double measurement, double dt) {
     // Tentatively integrate, then only keep it if the output isn't saturated
     // in the same direction (conditional integration = anti-windup).
     const double newIntegral = integral_ + error * dt;
-    const double unclamped = p + g_.ki * newIntegral + d;
+    const double unclamped = feedForward + p + g_.ki * newIntegral + d;
     const double out = clamp(unclamped, g_.outMin, g_.outMax);
 
     const bool saturatedHigh = unclamped > g_.outMax && error > 0.0;

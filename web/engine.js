@@ -38,6 +38,7 @@
       heading: { kp: 1.2, ki: 0, kd: 0 },
       altitude: { kp: 0.012, ki: 0.001, kd: 0 },
       airspeed: { kp: 0.08, ki: 0.04, kd: 0 },
+      throttleFeedForward: true,
     },
     sim: { integrator: "RK4", physicsHz: 100, controlDivider: 2, maxTime: 600, acceptanceRadius: 60 },
     waypoints: [
@@ -68,6 +69,12 @@
       const v = obj[key];
       if (v === undefined || v === null) return fallback;
       if (typeof v !== "number" || !isFinite(v)) throw new Error(`"${key}" must be a number`);
+      return v;
+    };
+    const bool = (obj, key, def) => {
+      const v = obj[key];
+      if (v === undefined || v === null) return def;
+      if (typeof v !== "boolean") throw new Error(`"${key}" must be true or false`);
       return v;
     };
     const gains = (obj, def) => ({ kp: num(obj, "kp", def.kp), ki: num(obj, "ki", def.ki), kd: num(obj, "kd", def.kd) });
@@ -102,6 +109,7 @@
         heading: gains(subsec(ap, "heading"), d.autopilot.heading),
         altitude: gains(subsec(ap, "altitude"), d.autopilot.altitude),
         airspeed: gains(subsec(ap, "airspeed"), d.autopilot.airspeed),
+        throttleFeedForward: bool(ap, "throttleFeedForward", true),
       },
       sim: {
         integrator: sim.integrator === undefined ? "RK4" : sim.integrator,
@@ -144,7 +152,7 @@
 
   class Pid {
     constructor(g) { this.g = g; this.integral = 0.0; this.prev = 0.0; this.hasPrev = false; }
-    update(error, measurement, dt) {
+    update(error, measurement, dt, feedForward = 0.0) {
       const g = this.g;
       const p = g.kp * error;
       let d = 0.0;
@@ -152,7 +160,7 @@
       this.prev = measurement;
       this.hasPrev = true;
       const newIntegral = this.integral + error * dt;
-      const unclamped = p + g.ki * newIntegral + d;
+      const unclamped = feedForward + p + g.ki * newIntegral + d;
       const out = clamp(unclamped, g.outMin, g.outMax);
       const satHigh = unclamped > g.outMax && error > 0.0;
       const satLow = unclamped < g.outMin && error < 0.0;
@@ -236,6 +244,12 @@
     const headingPid = new Pid(g(m.autopilot.heading, -P.maxBankRad, P.maxBankRad));
     const altitudePid = new Pid(g(m.autopilot.altitude, -P.maxGammaRad, P.maxGammaRad));
     const airspeedPid = new Pid(g(m.autopilot.airspeed, 0.0, 1.0));
+    const useFF = m.autopilot.throttleFeedForward;
+    // Mirrors Autopilot::trimThrottle: drag plus gravity along the flight path.
+    const trimThrottle = (airspeed, gamma) => {
+      const v = Math.max(airspeed, P.minAirspeed);
+      return clamp((P.dragCoeff * v * v + P.massKg * GRAVITY * Math.sin(gamma)) / P.maxThrustN, 0.0, 1.0);
+    };
 
     const wps = m.waypoints;
     const R = m.sim.acceptanceRadius;
@@ -295,7 +309,8 @@
         u = {
           bankCmd: headingPid.update(wrapPi(targets.heading - s.heading), s.heading, controlDt),
           gammaCmd: altitudePid.update(targets.altitude - s.z, s.z, controlDt),
-          throttle: airspeedPid.update(targets.airspeed - s.airspeed, s.airspeed, controlDt),
+          throttle: airspeedPid.update(targets.airspeed - s.airspeed, s.airspeed, controlDt,
+            useFF ? trimThrottle(targets.airspeed, s.gamma) : 0.0),
         };
         observe(t, s, u, targets, wpIndex);
       }

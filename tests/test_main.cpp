@@ -162,6 +162,59 @@ TEST(autopilot_captures_new_heading_and_altitude) {
     CHECK_NEAR(ac.state().airspeed, 30.0, 0.5);
 }
 
+TEST(trim_throttle_balances_drag_and_gravity) {
+    const AircraftParams p;
+    // Level flight: thrust only has to cover drag.
+    CHECK_NEAR(Autopilot::trimThrottle(p, 30.0, 0.0), p.dragCoeff * 900.0 / p.maxThrustN, 1e-12);
+    // Holding that throttle on a steady 10 degree climb keeps airspeed constant.
+    AircraftState s;
+    s.airspeed = 30.0;
+    s.gamma = deg2rad(10.0);
+    Aircraft ac(p, s);
+    ControlInputs u;
+    u.gammaCmd = s.gamma;
+    u.throttle = Autopilot::trimThrottle(p, 30.0, s.gamma);
+    for (int i = 0; i < 500; ++i) ac.step(u, 0.01);
+    CHECK_NEAR(ac.state().airspeed, 30.0, 1e-9);
+    // More than the engine can give is clamped to full throttle.
+    CHECK_NEAR(Autopilot::trimThrottle(p, 45.0, deg2rad(15.0)), 1.0, 1e-12);
+}
+
+// Worst airspeed shortfall while climbing 100 m -> 150 m at a held 30 m/s.
+static double climbSpeedDip(bool feedForward) {
+    AircraftState s;
+    s.pos = {0, 0, 100};
+    s.airspeed = 30.0;
+    AutopilotGains g;
+    g.throttleFeedForward = feedForward;
+    std::vector<Waypoint> wps = {{{0, 4000, 150}, 30.0}};
+    Simulation sim(Aircraft({}, s), Autopilot{g}, Navigator{wps});
+    double worst = 0.0;
+    sim.setObserver([&](const Frame& f) { worst = std::max(worst, 30.0 - f.state.airspeed); });
+    sim.run();
+    return worst;
+}
+
+TEST(throttle_feed_forward_removes_climb_speed_dip) {
+    const double without = climbSpeedDip(false);
+    const double with = climbSpeedDip(true);
+    CHECK(without > 2.0);         // the problem being fixed
+    CHECK(with < 0.25);           // feed-forward holds speed through the climb
+    CHECK(with < without / 10.0);
+}
+
+TEST(mission_file_can_turn_feed_forward_off) {
+    const MissionSpec def = parseMission("{\"waypoints\": [{\"e\": 0, \"n\": 500}]}");
+    CHECK(def.autopilot.throttleFeedForward);
+    MissionSpec m = MissionSpec::demo();
+    m.autopilot.throttleFeedForward = false;
+    CHECK(!parseMission(missionToJson(m)).autopilot.throttleFeedForward);
+    bool threw = false;
+    try { parseMission("{\"autopilot\": {\"throttleFeedForward\": 1}, \"waypoints\": [{}]}"); }
+    catch (const std::exception&) { threw = true; }
+    CHECK(threw);
+}
+
 TEST(mission_completes_all_waypoints) {
     AircraftState s;
     s.pos = {0, 0, 100};

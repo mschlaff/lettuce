@@ -86,6 +86,7 @@ MissionSpec parseMission(const std::string& text) {
     readGains(section(ap, "heading"), m.autopilot.heading);
     readGains(section(ap, "altitude"), m.autopilot.altitude);
     readGains(section(ap, "airspeed"), m.autopilot.airspeed);
+    m.autopilot.throttleFeedForward = ap.boolean("throttleFeedForward", true);
 
     const JsonValue& sim = section(root, "sim");
     const std::string integ = sim.string("integrator", "RK4");
@@ -152,7 +153,7 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     gains(m.autopilot.altitude);
     o << ", \"airspeed\": ";
     gains(m.autopilot.airspeed);
-    o << "},\n"
+    o << ", \"throttleFeedForward\": " << (m.autopilot.throttleFeedForward ? "true" : "false") << "},\n"
       << i1 << "\"sim\": {\"integrator\": \"" << (m.sim.integrator == Integrator::RK4 ? "RK4" : "Euler")
       << "\", \"physicsHz\": " << 1.0 / m.sim.physicsDt << ", \"controlDivider\": " << m.sim.controlDivider
       << ", \"maxTime\": " << m.sim.maxTime << ", \"acceptanceRadius\": " << m.acceptanceRadius << "},\n"

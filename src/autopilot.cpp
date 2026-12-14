@@ -1,6 +1,15 @@
 #include "uavsim/autopilot.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace uavsim {
+
+double Autopilot::trimThrottle(const AircraftParams& p, double airspeed, double gamma) {
+    const double v = std::max(airspeed, p.minAirspeed);
+    const double required = p.dragCoeff * v * v + p.massKg * kGravity * std::sin(gamma);
+    return clamp(required / p.maxThrustN, 0.0, 1.0);
+}
 
 ControlInputs Autopilot::update(const AircraftState& s, const AutopilotTargets& t, double dt) {
     ControlInputs u;
@@ -13,9 +22,11 @@ ControlInputs Autopilot::update(const AircraftState& s, const AutopilotTargets& 
     const double altErr = t.altitude - s.pos.z;
     u.gammaCmd = altitudePid_.update(altErr, s.pos.z, dt);
 
-    // Speed: airspeed error -> throttle.
+    // Speed: feed-forward trim throttle for the target speed on the current
+    // flight path, plus PID on the airspeed error for whatever the model misses.
+    const double ff = (feedForward_ && hasModel_) ? trimThrottle(model_, t.airspeed, s.gamma) : 0.0;
     const double speedErr = t.airspeed - s.airspeed;
-    u.throttle = airspeedPid_.update(speedErr, s.airspeed, dt);
+    u.throttle = airspeedPid_.update(speedErr, s.airspeed, dt, ff);
 
     return u;
 }

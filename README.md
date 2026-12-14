@@ -42,6 +42,7 @@ The bundled `docs/index.html` is a single self-contained file, so it can also be
 - **3-DOF point-mass dynamics** for a ~12 kg tube-launched-class UAV: thrust/drag, coordinated bank-to-turn, and first-order bank and flight-path response
 - **Selectable integrators:** classic RK4 (default) and forward Euler, with a test showing RK4's lower drift
 - **Cascaded autopilot:** heading → bank, altitude → flight path angle, airspeed → throttle
+- **Model-based throttle feed-forward:** the autopilot adds the throttle that drag and the climb angle call for, so airspeed holds through climbs (worst climb sag went from 4.4 m/s to under 0.1 m/s) and the PID only trims what the model misses. It can be switched off per mission to compare.
 - **PID controller** with output limits, conditional-integration anti-windup and derivative-on-measurement
 - **Waypoint navigator** with acceptance radius and per-leg airspeed
 - **Multi-rate loop:** 100 Hz physics, 50 Hz control; deterministic across runs
@@ -119,6 +120,14 @@ V'     = (throttle·Tmax − Cd·V²) / m − g·sin(γ)
 pos'   = V·[cos γ sin ψ,  cos γ cos ψ,  sin γ] + wind      (ENU)
 ```
 
+Throttle command, where the first term is the feed-forward and the PID trims the rest:
+
+```
+throttle = clamp( (Cd·V_target² + m·g·sin γ) / Tmax  +  PID(V_target − V),  0, 1 )
+```
+
+The feed-forward sits inside the PID's output limits, so conditional-integration anti-windup sees the total command. The demo includes a run with it switched off, so you can compare them on the console's airspeed timeline.
+
 Frames: world is local ENU (x East, y North, z Up). Heading ψ is a compass heading (clockwise from North). Body frame is FLU (x forward, y left, z up).
 
 ## Design decisions
@@ -126,19 +135,20 @@ Frames: world is local ENU (x East, y North, z Up). Heading ψ is a compass head
 - **Point-mass model first.** A 3-DOF model with first-order attitude response captures the guidance-and-control behavior that matters for mission-level testing, and it's fast and easy to verify. A full 6-DOF rigid-body model with aerodynamic coefficients is on the roadmap.
 - **Fixed timestep, separate rates.** Deterministic runs make tests reproducible and mirror how flight software is scheduled.
 - **Derivative on measurement and conditional integration** keep the PID well-behaved when targets jump at each waypoint.
+- **Feed-forward for the physics we know, feedback for what we don't.** The airspeed loop used to rely on its integrator to discover the extra thrust a climb needs, so speed sagged by 4 m/s before it caught up. Computing that thrust from the model removes the sag without raising gains, which would have cost stability margin.
 - **One flight model, two runtimes.** The browser engine mirrors the C++ step for step, and a parity test fails the build if they ever disagree, so what you plan in the browser is exactly what the C++ flies.
 - **No dependencies** keeps it easy to build anywhere, including embedded-style toolchains.
 
 ## Roadmap
 
 - [ ] **Cross-track guidance (L1 or vector field)** so the aircraft holds the straight line between waypoints instead of pointing directly at the next one (visible as drift after each turn)
-- [ ] **Throttle feed-forward** to remove the airspeed dip during climbs
 - [ ] **Sensor models:** GPS, IMU and barometer with noise, bias and dropouts, plus a complementary/Kalman filter
 - [ ] **Camera target localization:** project an image pixel to a ground point using the attitude quaternion
 - [ ] **Multi-vehicle coordination:** N aircraft, task allocation, deconfliction, UDP messaging with packet loss
 - [ ] **Full 6-DOF rigid-body dynamics** with aerodynamic coefficients
 - [x] **Browser replay console** with map, telemetry and timeline scrubbing
 - [x] **Mission files and an in-browser mission planner**, with C++/JS parity checked in CI
+- [x] **Throttle feed-forward** to remove the airspeed dip during climbs
 - [ ] **Live streaming** from the simulator to the console over WebSocket, and a 3D view
 
 ## License
