@@ -2,6 +2,8 @@
 
 A **software-in-the-loop (SIL) simulator for a small fixed-wing UAV**, written in modern C++17 with no external dependencies.
 
+**[▶ Live demo: watch a simulated mission in your browser](https://mschlaff.github.io/uav-sil-sim/)**
+
 It flies a simulated aircraft through a waypoint mission using a cascaded PID autopilot, with the physics and the flight software running at separate rates, the same way real flight code does. The goal is a clean, testable foundation for experimenting with guidance, control, sensor modeling and multi-vehicle coordination.
 
 ![Survey box mission](docs/mission.png)
@@ -9,6 +11,8 @@ It flies a simulated aircraft through a waypoint mission using a cascaded PID au
 *A 1.5 km survey box: climbs to 120 m, then 150 m, speeds up to 35 m/s, and returns home, holding a 35° bank limit.*
 
 ## Browser replay console
+
+**[Open the live demo](https://mschlaff.github.io/uav-sil-sim/)** to try it with a calm and a crosswind run.
 
 Every run can be recorded and played back in a browser: a tactical map with the flown track, planned route and waypoints, live telemetry, a mission event log, and an altitude-profile timeline you drag to scrub through the flight. Playback runs from 1× to 20×, with follow mode, pan and zoom, and a crosswind run to compare against.
 
