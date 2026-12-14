@@ -86,6 +86,7 @@
   .hint { margin: 0 0 10px; font-size: 13px; color: var(--dim); }
 
   .track { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--friendly); border-radius: 4px; background: rgba(118,199,242,.07); }
+  .track[hidden], [hidden] { display: none !important; }
   .track.ghost { border-color: var(--ghost); background: rgba(197,157,240,.07); margin-top: 8px; }
   .track b { font: 600 16px/1.1 var(--cond); display: block; }
   .track small { color: var(--dim); }
@@ -179,6 +180,9 @@
   .runbar .stat small { display: block; font-size: 12px; color: var(--dim); }
   .runbar .stat b { font: 600 20px var(--cond); }
   .runbar .btn.primary { font-size: 17px; padding: 10px 22px; }
+  .runbar .btn.reset { font-size: 15px; padding: 10px 14px; color: var(--dim); }
+  .runbar .btn.reset:hover { color: var(--text); }
+  .runbar .btn.reset.armed { color: var(--bad); border-color: var(--bad); }
   .err { color: var(--bad); font-size: 14px; width: 100%; margin: 0; }
   .err:empty { display: none; }
 
@@ -205,6 +209,7 @@
     .transport .seg button { flex: 1; padding: 6px 0; }
     .map-hint { display: none; }
     .runbar .btn.primary { width: 100%; }
+    .runbar .btn.reset { width: 100%; order: 3; }
   }
 </style>
 <script src="engine.js"></script>
@@ -398,6 +403,7 @@
     <div class="plan-only">
       <div class="runbar">
         <div class="stats" id="planStats"></div>
+        <button class="btn reset" id="resetAllBtn" type="button" title="Clears all runs and comparisons and resets the planner to defaults">Reset everything</button>
         <button class="btn primary" id="runBtn" type="button">Run simulation</button>
         <p class="err" id="planErr" role="alert"></p>
       </div>
@@ -480,6 +486,7 @@
     $("ghostSelect").innerHTML = `<option value="">None</option>${opts}`;
     $("empty").hidden = runs.length > 0;
     if (runs.length) selectRun(Math.min(keepIndex, runs.length - 1));
+    else { run = null; F = {}; ghost = null; GF = {}; t = 0; playing = false; updatePlayIcon(); }
   }
 
   function selectRun(i) {
@@ -1252,6 +1259,41 @@
   }
 
   $("runBtn").addEventListener("click", runPlan);
+
+  // Reset everything: drop every run made or opened this session, clear the
+  // comparison, and put the planner back to defaults. The demo runs bundled
+  // with the page come back. Takes a second click within 4 s to confirm.
+  let initialRuns = [];
+  let resetArmed = null;
+  function disarmReset() {
+    clearTimeout(resetArmed); resetArmed = null;
+    const b = $("resetAllBtn");
+    b.classList.remove("armed"); b.textContent = "Reset everything";
+  }
+  $("resetAllBtn").addEventListener("click", () => {
+    const b = $("resetAllBtn");
+    if (!resetArmed) {
+      b.classList.add("armed"); b.textContent = "Click again to reset";
+      resetArmed = setTimeout(disarmReset, 4000);
+      return;
+    }
+    disarmReset();
+    resetEverything();
+  });
+  function resetEverything() {
+    const removed = runs.length - initialRuns.length;
+    playing = false; updatePlayIcon();
+    customCount = 0;
+    initialRuns.forEach((r) => delete r._stats);
+    setRuns(initialRuns.slice());
+    setGhost("");
+    $("channels").querySelector("button").click();
+    loadPlan(Sim.clone(Sim.DEFAULT_MISSION));
+    $("planErr").textContent = "";
+    toast(removed > 0
+      ? `Reset. Removed ${removed} run${removed === 1 ? "" : "s"}, cleared comparisons and restored the default mission.`
+      : "Reset. Cleared comparisons and restored the default mission.");
+  }
   function runPlan() {
     let replay;
     try {
@@ -1378,7 +1420,8 @@
   buildPlanForms();
   let embedded = null;
   try { embedded = JSON.parse($("replay-data").textContent); } catch { embedded = null; }
-  setRuns(normalize(embedded));
+  initialRuns = normalize(embedded);
+  setRuns(initialRuns.slice());
   if (location.hash === "#plan" || !runs.length) setMode("plan");
   resizeAll();
   planChanged(true);
