@@ -26,3 +26,12 @@ jobs:
           ./build/uav_sim --replay calm.json
           ./build/uav_sim --wind 6 -3 --replay wind.json
           python3 tools/build_viewer.py viewer.html calm.json wind.json
+      - name: Check the browser engine matches the C++ engine
+        run: |
+          ./build/uav_sim --dump-mission > m_calm.json
+          ./build/uav_sim --wind 6 -3 --dump-mission > m_wind.json
+          ./build/uav_sim --wind -4 7 --euler --dump-mission > m_euler.json
+          for m in calm wind euler; do
+            ./build/uav_sim --mission m_$m.json --replay r_$m.json
+            node tools/parity.js m_$m.json r_$m.json
+          done

@@ -8,6 +8,8 @@
 
 #include <sstream>
 
+#include "uavsim/json.hpp"
+#include "uavsim/mission.hpp"
 #include "uavsim/replay.hpp"
 #include "uavsim/sim.hpp"
 
@@ -215,10 +217,76 @@ TEST(replay_records_events_and_downsamples) {
     const double expected = r.time * 10.0;
     CHECK(std::abs(static_cast<double>(rec.frameCount()) - expected) < 3.0);
 
+    MissionSpec spec;
+    spec.name = "test";
+    spec.waypoints = wps;
     std::ostringstream json;
-    rec.write(json, "test", wps, {}, SimConfig{}, AircraftParams{}, r);
+    rec.write(json, spec, r);
     CHECK(json.str().find("\"format\": \"uav-sil-sim/replay@1\"") != std::string::npos);
     CHECK(json.str().find("Mission complete") != std::string::npos);
+    CHECK(json.str().find("uav-sil-sim/mission@1") != std::string::npos);
+    CHECK(parseJson(json.str()).isObject());  // the whole replay is valid JSON
+}
+
+// ---------- missions ----------
+
+TEST(mission_round_trips_through_json) {
+    MissionSpec m = MissionSpec::demo();
+    m.name = "Round \"trip\"";
+    m.windSpeed = 7.5;
+    m.windFromDeg = 225.0;
+    m.aircraft.maxBankRad = deg2rad(40.0);
+    m.autopilot.altitude.ki = 0.002;
+    m.sim.integrator = Integrator::Euler;
+    m.acceptanceRadius = 45.0;
+
+    const MissionSpec back = parseMission(missionToJson(m));
+    CHECK(back.name == m.name);
+    CHECK_NEAR(back.windSpeed, 7.5, 1e-9);
+    CHECK_NEAR(back.windFromDeg, 225.0, 1e-9);
+    CHECK_NEAR(rad2deg(back.aircraft.maxBankRad), 40.0, 1e-9);
+    CHECK_NEAR(back.autopilot.altitude.ki, 0.002, 1e-12);
+    CHECK(back.sim.integrator == Integrator::Euler);
+    CHECK_NEAR(back.acceptanceRadius, 45.0, 1e-9);
+    CHECK(back.waypoints.size() == m.waypoints.size());
+    CHECK_NEAR(back.waypoints[2].pos.x, 1500.0, 1e-9);
+}
+
+TEST(wind_from_west_blows_east) {
+    MissionSpec m;
+    m.windSpeed = 5.0;
+    m.windFromDeg = 270.0;
+    const Vec3 w = m.windVector();
+    CHECK_NEAR(w.x, 5.0, 1e-9);
+    CHECK_NEAR(w.y, 0.0, 1e-9);
+}
+
+TEST(mission_rejects_bad_input) {
+    auto rejects = [](const std::string& json) {
+        try {
+            parseMission(json);
+            return false;
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+    };
+    CHECK(rejects("{\"waypoints\": []}"));                                    // no waypoints
+    CHECK(rejects("{\"waypoints\": [{\"e\": 0}], \"aircraft\": {\"maxBankDeg\": 85}}"));
+    CHECK(rejects("{\"waypoints\": [{\"e\": \"far\"}]}"));                    // wrong type
+    CHECK(rejects("{\"waypoints\": [ {\"e\": 1} "));                          // truncated
+    CHECK(rejects("{\"format\": \"something-else\", \"waypoints\": [{}]}"));
+    CHECK(!rejects("{\"waypoints\": [{\"e\": 100, \"n\": 500}]}"));            // defaults fill in
+}
+
+TEST(built_mission_flies_like_hand_built_sim) {
+    const MissionSpec m = MissionSpec::demo();
+    Simulation a = buildSimulation(m);
+    AircraftState s;
+    s.pos = {0, 0, 100};
+    Simulation b(Aircraft({}, s), Autopilot{}, Navigator{m.waypoints});
+    const SimResult ra = a.run(), rb = b.run();
+    CHECK(ra.missionComplete && rb.missionComplete);
+    CHECK_NEAR(ra.time, rb.time, 1e-9);
 }
 
 }  // namespace

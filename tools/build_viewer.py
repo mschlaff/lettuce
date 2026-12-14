@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Bundle one or more replay files into a single self-contained viewer page.
+"""Bundle the console, the browser engine and replay files into one page.
 
 Usage:
     ./build/uav_sim --replay calm.json
     ./build/uav_sim --wind 6 -3 --replay wind.json
     python3 tools/build_viewer.py docs/index.html calm.json wind.json
 
-The output opens directly in a browser (no server needed). Use the run
-picker in the header to switch between the bundled runs.
+The output is a single self-contained HTML file: open it directly in a
+browser (no server needed) or serve it with GitHub Pages. Replay files are
+optional; with none, the page opens in mission-planning mode.
 """
 import json
 import pathlib
@@ -15,11 +16,13 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "web" / "viewer.html"
-PLACEHOLDER = '<script id="replay-data" type="application/json">null</script>'
+ENGINE = ROOT / "web" / "engine.js"
+DATA_PLACEHOLDER = '<script id="replay-data" type="application/json">null</script>'
+ENGINE_TAG = '<script src="engine.js"></script>'
 
 
 def main():
-    if len(sys.argv) < 3:
+    if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(1)
 
@@ -33,12 +36,16 @@ def main():
         runs.append(data)
 
     html = TEMPLATE.read_text()
-    if PLACEHOLDER not in html:
-        sys.exit("viewer template is missing the replay-data placeholder")
+    for needle in (DATA_PLACEHOLDER, ENGINE_TAG):
+        if needle not in html:
+            sys.exit(f"viewer template is missing: {needle}")
+
+    engine = ENGINE.read_text().replace("</script", "<\\/script")
+    html = html.replace(ENGINE_TAG, f"<script>\n{engine}\n</script>")
 
     # Compact JSON, and make sure it can't close the <script> tag early.
     payload = json.dumps({"runs": runs}, separators=(",", ":")).replace("</", "<\\/")
-    html = html.replace(PLACEHOLDER, f'<script id="replay-data" type="application/json">{payload}</script>')
+    html = html.replace(DATA_PLACEHOLDER, f'<script id="replay-data" type="application/json">{payload}</script>')
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html)

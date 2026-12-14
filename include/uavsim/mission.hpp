@@ -1,0 +1,52 @@
+#pragma once
+// A mission file fully describes one simulation run: start state, wind,
+// aircraft limits, autopilot gains, simulation settings and waypoints.
+// The same format is used by the C++ simulator (uav_sim --mission) and by
+// the browser mission planner, which keeps the two in sync.
+//
+// Format "uav-sil-sim/mission@1". Angles are in degrees and rates in Hz in
+// the file; they are converted to radians and timesteps internally.
+
+#include <string>
+#include <vector>
+
+#include "uavsim/sim.hpp"
+
+namespace uavsim {
+
+struct MissionSpec {
+    std::string name = "Survey box";
+
+    // Start state (ENU meters, compass heading in degrees, m/s).
+    Vec3 startPos{0.0, 0.0, 100.0};
+    double startHeadingDeg = 0.0;
+    double startSpeed = 30.0;
+
+    // Wind speed (m/s) and the compass direction it blows FROM (degrees),
+    // the way weather reports give it.
+    double windSpeed = 0.0;
+    double windFromDeg = 0.0;
+
+    AircraftParams aircraft;
+    AutopilotGains autopilot;
+    SimConfig sim;
+    double acceptanceRadius = 60.0;
+
+    std::vector<Waypoint> waypoints;
+
+    // Wind as an ENU vector (the direction the air moves toward).
+    Vec3 windVector() const;
+
+    // The built-in survey box demo.
+    static MissionSpec demo();
+};
+
+// Throws std::runtime_error with a readable message on bad input.
+MissionSpec parseMission(const std::string& json);
+std::string missionToJson(const MissionSpec& m, int indent = 2);
+
+// Builds a ready-to-run simulation. Autopilot output limits come from the
+// aircraft limits so the two can't disagree.
+Simulation buildSimulation(const MissionSpec& m);
+
+}  // namespace uavsim

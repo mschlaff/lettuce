@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "uavsim/mission.hpp"
 #include "uavsim/sim.hpp"
 
 namespace uavsim {
@@ -24,10 +25,9 @@ public:
     // Pass to Simulation::setObserver via a lambda.
     void onFrame(const Frame& f);
 
-    // Writes the replay. `name` labels the run in the viewer.
-    void write(std::ostream& out, const std::string& name, const std::vector<Waypoint>& wps,
-               const Vec3& wind, const SimConfig& cfg, const AircraftParams& params,
-               const SimResult& result) const;
+    // Writes the replay, embedding the full mission so the viewer can
+    // reopen it in the planner.
+    void write(std::ostream& out, const MissionSpec& mission, const SimResult& result) const;
 
     std::size_t frameCount() const { return frames_.size(); }
     const std::vector<ReplayEvent>& events() const { return events_; }

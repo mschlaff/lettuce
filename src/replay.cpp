@@ -43,10 +43,13 @@ void ReplayRecorder::onFrame(const Frame& f) {
     }
 }
 
-void ReplayRecorder::write(std::ostream& out, const std::string& name,
-                           const std::vector<Waypoint>& wps, const Vec3& wind,
-                           const SimConfig& cfg, const AircraftParams& params,
+void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
                            const SimResult& result) const {
+    const std::string& name = mission.name;
+    const std::vector<Waypoint>& wps = mission.waypoints;
+    const Vec3 wind = mission.windVector();
+    const SimConfig& cfg = mission.sim;
+    const AircraftParams& params = mission.aircraft;
     std::vector<ReplayEvent> events = events_;
     if (result.missionComplete) {
         events.push_back({result.time, "complete", "Mission complete"});
@@ -69,6 +72,8 @@ void ReplayRecorder::write(std::ostream& out, const std::string& name,
         << ", \"time\": " << result.time << ", \"waypointsReached\": " << result.waypointsReached
         << ", \"minAltitude\": " << result.minAltitude << ", \"maxBankDeg\": " << result.maxBankDeg
         << "},\n";
+
+    out << "  \"mission\": " << missionToJson(mission, 0) << ",\n";
 
     out << "  \"waypoints\": [";
     for (std::size_t i = 0; i < wps.size(); ++i) {

@@ -1,7 +1,10 @@
-// Demo: fly a survey-box mission with altitude changes and print a summary.
+// Fly a mission and print a summary. Without --mission, flies the built-in
+// survey box demo.
 //
-// Usage: uav_sim [--csv out.csv] [--replay out.json] [--euler] [--wind EAST NORTH]
+// Usage: uav_sim [--mission m.json] [--csv out.csv] [--replay out.json]
+//                [--euler] [--wind EAST NORTH] [--dump-mission]
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -9,55 +12,84 @@
 #include <iostream>
 #include <sstream>
 #include <string>
-#include <vector>
 
+#include "uavsim/mission.hpp"
 #include "uavsim/replay.hpp"
-#include "uavsim/sim.hpp"
 
 using namespace uavsim;
 
+namespace {
+
+void usage(const char* argv0) {
+    std::cerr << "usage: " << argv0
+              << " [--mission m.json] [--csv out.csv] [--replay out.json]\n"
+                 "       [--euler] [--wind EAST NORTH] [--dump-mission]\n";
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
-    std::string csvPath;
-    std::string replayPath;
-    SimConfig cfg;
-    Vec3 wind;
+    std::string missionPath, csvPath, replayPath;
+    bool euler = false, dump = false, windOverride = false;
+    double windE = 0.0, windN = 0.0;
 
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--csv") == 0 && i + 1 < argc) {
+        if (std::strcmp(argv[i], "--mission") == 0 && i + 1 < argc) {
+            missionPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--csv") == 0 && i + 1 < argc) {
             csvPath = argv[++i];
         } else if (std::strcmp(argv[i], "--replay") == 0 && i + 1 < argc) {
             replayPath = argv[++i];
         } else if (std::strcmp(argv[i], "--euler") == 0) {
-            cfg.integrator = Integrator::Euler;
+            euler = true;
+        } else if (std::strcmp(argv[i], "--dump-mission") == 0) {
+            dump = true;
         } else if (std::strcmp(argv[i], "--wind") == 0 && i + 2 < argc) {
-            wind.x = std::atof(argv[++i]);
-            wind.y = std::atof(argv[++i]);
+            windE = std::atof(argv[++i]);
+            windN = std::atof(argv[++i]);
+            windOverride = true;
         } else {
-            std::cerr << "usage: " << argv[0]
-                      << " [--csv out.csv] [--replay out.json] [--euler] [--wind E N]\n";
+            usage(argv[0]);
             return 1;
         }
     }
 
-    // Start at the origin, 100 m up, flying North at 30 m/s.
-    AircraftState start;
-    start.pos = {0.0, 0.0, 100.0};
-    start.airspeed = 30.0;
-    start.heading = 0.0;
+    MissionSpec mission = MissionSpec::demo();
+    if (!missionPath.empty()) {
+        std::ifstream in(missionPath);
+        if (!in) {
+            std::cerr << "could not open " << missionPath << '\n';
+            return 1;
+        }
+        std::stringstream buf;
+        buf << in.rdbuf();
+        try {
+            mission = parseMission(buf.str());
+        } catch (const std::exception& e) {
+            std::cerr << missionPath << ": " << e.what() << '\n';
+            return 1;
+        }
+    }
 
-    const AircraftParams params{};
-    Aircraft aircraft(params, start);
-    aircraft.wind = wind;
+    // Command-line overrides, mainly for quick experiments with the demo.
+    if (windOverride) {
+        mission.windSpeed = std::hypot(windE, windN);
+        mission.windFromDeg = std::fmod(rad2deg(std::atan2(windE, windN)) + 180.0 + 360.0, 360.0);
+        std::ostringstream n;
+        n << mission.name << ", wind " << windE << " E / " << windN << " N m/s";
+        mission.name = n.str();
+    }
+    if (euler) {
+        mission.sim.integrator = Integrator::Euler;
+        mission.name += ", Euler";
+    }
 
-    // A 1.5 km survey box with a climb, a speed change, and a return leg.
-    const std::vector<Waypoint> mission = {
-        {{0.0, 1500.0, 120.0}, 30.0},
-        {{1500.0, 1500.0, 150.0}, 32.0},
-        {{1500.0, 0.0, 150.0}, 35.0},
-        {{0.0, 0.0, 100.0}, 28.0},
-    };
+    if (dump) {
+        std::cout << missionToJson(mission) << '\n';
+        return 0;
+    }
 
-    Simulation sim(aircraft, Autopilot{}, Navigator{mission}, cfg);
+    Simulation sim = buildSimulation(mission);
 
     ReplayRecorder recorder(10.0);  // 10 Hz is plenty for smooth playback
     if (!replayPath.empty()) {
@@ -82,18 +114,12 @@ int main(int argc, char** argv) {
             std::cerr << "could not open " << replayPath << '\n';
             return 1;
         }
-        std::ostringstream name;
-        name << "Survey box";
-        if (wind.x != 0.0 || wind.y != 0.0) {
-            name << ", wind " << wind.x << " E / " << wind.y << " N m/s";
-        }
-        if (cfg.integrator == Integrator::Euler) name << ", Euler";
-        recorder.write(out, name.str(), mission, wind, cfg, params, r);
+        recorder.write(out, mission, r);
     }
 
     std::cout << std::fixed << std::setprecision(1)
-              << "Mission " << (r.missionComplete ? "COMPLETE" : "INCOMPLETE") << '\n'
-              << "  waypoints reached: " << r.waypointsReached << '/' << mission.size() << '\n'
+              << mission.name << ": " << (r.missionComplete ? "COMPLETE" : "INCOMPLETE") << '\n'
+              << "  waypoints reached: " << r.waypointsReached << '/' << mission.waypoints.size() << '\n'
               << "  flight time:       " << r.time << " s\n"
               << "  min altitude:      " << r.minAltitude << " m\n"
               << "  max bank:          " << r.maxBankDeg << " deg\n"
