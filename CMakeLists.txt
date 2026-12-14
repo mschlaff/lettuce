@@ -17,6 +17,7 @@ add_library(uavsim
   src/autopilot.cpp
   src/navigator.cpp
   src/sim.cpp
+  src/replay.cpp
 )
 target_include_directories(uavsim PUBLIC include)
 target_compile_options(uavsim PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion)

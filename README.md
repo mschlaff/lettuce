@@ -8,6 +8,21 @@ It flies a simulated aircraft through a waypoint mission using a cascaded PID au
 
 *A 1.5 km survey box: climbs to 120 m, then 150 m, speeds up to 35 m/s, and returns home, holding a 35° bank limit.*
 
+## Browser replay console
+
+Every run can be recorded and played back in a browser: a tactical map with the flown track, planned route and waypoints, live telemetry, a mission event log, and an altitude-profile timeline you drag to scrub through the flight. Playback runs from 1× to 20×, with follow mode, pan and zoom, and a crosswind run to compare against.
+
+![Replay console](docs/replay-console.png)
+
+```bash
+./build/uav_sim --replay calm.json
+./build/uav_sim --wind 6 -3 --replay wind.json
+python3 tools/build_viewer.py docs/index.html calm.json wind.json
+open docs/index.html          # or double-click it; no server needed
+```
+
+The bundled `docs/index.html` is a single self-contained file, so it can also be served with **GitHub Pages** (Settings → Pages → deploy from `main`, folder `/docs`). You can also open `web/viewer.html` and drop any replay file onto it.
+
 ## Features
 
 - **3-DOF point-mass dynamics** for a ~12 kg tube-launched-class UAV: thrust/drag, coordinated bank-to-turn, and first-order bank and flight-path response
@@ -19,7 +34,8 @@ It flies a simulated aircraft through a waypoint mission using a cascaded PID au
 - **Constant wind** in any direction
 - **Attitude quaternion** (ENU world, FLU body) for visualization and future camera/target frame transforms
 - **CSV telemetry** plus a plotting script
-- **Self-contained unit tests:** 13 tests, clean under AddressSanitizer and UndefinedBehaviorSanitizer
+- **JSON replay recording** through a frame observer (10 Hz frames, exact waypoint event times) and a **browser replay console**
+- **Self-contained unit tests:** 14 tests, clean under AddressSanitizer and UndefinedBehaviorSanitizer
 
 ## Build and run
 
@@ -64,7 +80,10 @@ cmake --build build-asan -j && ./build-asan/uavsim_tests
 | `include/uavsim/aircraft.hpp`, `src/aircraft.cpp` | Dynamics model, integrators, attitude |
 | `include/uavsim/autopilot.hpp`, `src/autopilot.cpp` | Heading, altitude and airspeed loops |
 | `include/uavsim/navigator.hpp`, `src/navigator.cpp` | Waypoint sequencing |
-| `include/uavsim/sim.hpp`, `src/sim.cpp` | Fixed-timestep, multi-rate simulation loop and logging |
+| `include/uavsim/sim.hpp`, `src/sim.cpp` | Fixed-timestep, multi-rate simulation loop, logging, frame observer |
+| `include/uavsim/replay.hpp`, `src/replay.cpp` | JSON replay recorder |
+| `web/viewer.html` | Browser replay console (vanilla JS + canvas, no build step) |
+| `tools/build_viewer.py` | Bundles replays into a self-contained viewer page |
 | `tests/test_main.cpp` | Unit and closed-loop tests |
 
 ### Model
@@ -94,7 +113,8 @@ Frames: world is local ENU (x East, y North, z Up). Heading ψ is a compass head
 - [ ] **Camera target localization:** project an image pixel to a ground point using the attitude quaternion
 - [ ] **Multi-vehicle coordination:** N aircraft, task allocation, deconfliction, UDP messaging with packet loss
 - [ ] **Full 6-DOF rigid-body dynamics** with aerodynamic coefficients
-- [ ] **Real-time mode** and a 3D visualizer
+- [x] **Browser replay console** with map, telemetry and timeline scrubbing
+- [ ] **Live streaming** from the simulator to the console over WebSocket, and a 3D view
 
 ## License
 

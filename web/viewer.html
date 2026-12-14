@@ -1,0 +1,1012 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sortie replay · uav-sil-sim</title>
+<meta name="claude:search" content="A dark tactical map console that replays simulated fixed-wing drone flights from a C++ software-in-the-loop simulator. You press play or scrub an altitude timeline to watch the aircraft fly its waypoint mission, with live telemetry, a mission plan and an event log. It resembles a command-and-control or ground-station display, and can load other replay files.">
+<meta name="color-scheme" content="dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ground: #0e1b22;      /* map and page */
+    --panel: #132630;       /* side rails */
+    --panel-2: #183041;     /* raised controls */
+    --rule: #24414e;        /* hairlines and grid */
+    --friendly: #76c7f2;    /* our aircraft and its track */
+    --plan: #d9d3c2;        /* planned route and waypoints */
+    --caution: #f0a93b;     /* targets, limits, active waypoint */
+    --text: #cfdde3;
+    --dim: #6f8c99;
+    --ok: #7fd1a6;
+    --cond: "Barlow Semi Condensed", "Arial Narrow", system-ui, sans-serif;
+    --body: "Barlow", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--ground);
+    color: var(--text);
+    font: 15px/1.4 var(--body);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--friendly); outline-offset: 2px; }
+
+  .app {
+    height: 100vh;
+    display: grid;
+    grid-template-columns: 240px 1fr 290px;
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas:
+      "head head head"
+      "left map right"
+      "time time time";
+  }
+
+  /* ---------- header ---------- */
+  header {
+    grid-area: head;
+    display: flex; align-items: center; gap: 16px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--panel);
+  }
+  .brand { font: 600 17px/1 var(--cond); letter-spacing: .02em; white-space: nowrap; }
+  .brand span { color: var(--dim); font-weight: 500; }
+  .run { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .run select {
+    background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px;
+    padding: 5px 8px; max-width: 340px; font-family: var(--cond); font-size: 15px;
+  }
+  .status {
+    font: 500 14px/1 var(--cond); padding: 5px 9px; border-radius: 3px;
+    border: 1px solid currentColor; white-space: nowrap;
+  }
+  .status.ok { color: var(--ok); }
+  .status.bad { color: var(--caution); }
+  .btn {
+    background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px;
+    padding: 6px 12px; cursor: pointer; font-family: var(--cond); font-size: 15px; white-space: nowrap;
+  }
+  .btn:hover { border-color: var(--dim); }
+  .btn[aria-pressed="true"] { border-color: var(--friendly); color: var(--friendly); }
+
+  /* ---------- rails ---------- */
+  .rail { background: var(--panel); overflow-y: auto; }
+  .left { grid-area: left; border-right: 1px solid var(--rule); }
+  .right { grid-area: right; border-left: 1px solid var(--rule); }
+  .section { padding: 14px 16px; border-bottom: 1px solid var(--rule); }
+  .section h2 {
+    margin: 0 0 10px; font: 600 14px/1 var(--cond); color: var(--dim); letter-spacing: .03em;
+  }
+
+  .track {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border: 1px solid var(--friendly); border-radius: 4px;
+    background: rgba(118,199,242,.07);
+  }
+  .track svg { flex: none; }
+  .track b { font: 600 16px/1.1 var(--cond); display: block; }
+  .track small { color: var(--dim); }
+
+  .wps { list-style: none; margin: 0; padding: 0; }
+  .wps li {
+    display: grid; grid-template-columns: 40px 1fr; align-items: baseline; column-gap: 6px;
+    padding: 7px 0; border-bottom: 1px dashed var(--rule); font-size: 14px;
+  }
+  .wps li:last-child { border-bottom: 0; }
+  .wps .id { font: 600 15px var(--cond); color: var(--plan); grid-row: span 2; }
+  .wps .meta { color: var(--text); font-family: var(--cond); }
+  .wps .meta + .meta { color: var(--dim); font-size: 13px; }
+  .wps li.done .id, .wps li.done .meta { color: var(--dim); text-decoration: line-through; text-decoration-color: var(--rule); }
+  .wps li.active .id { color: var(--caution); }
+
+  .events { list-style: none; margin: 0; padding: 0; }
+  .events button {
+    width: 100%; display: grid; grid-template-columns: 52px 1fr; gap: 6px;
+    text-align: left; background: none; border: 0; padding: 6px 4px; cursor: pointer;
+    border-radius: 3px; color: var(--dim); font-size: 14px;
+  }
+  .events button:hover { background: var(--panel-2); }
+  .events button.past { color: var(--text); }
+  .events time { font-family: var(--cond); }
+
+  /* ---------- map ---------- */
+  .map { grid-area: map; position: relative; min-height: 0; overflow: hidden; }
+  .map canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  .map canvas:active { cursor: grabbing; }
+  .map-tools { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; }
+  .map-hint {
+    position: absolute; left: 12px; top: 12px; font-size: 13px; color: var(--dim);
+    pointer-events: none;
+  }
+
+  /* ---------- telemetry ---------- */
+  .readout { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; }
+  .metric .label { font-size: 13px; color: var(--dim); }
+  .metric .value { font: 600 30px/1.05 var(--cond); color: var(--text); }
+  .metric .value small { font-size: 16px; font-weight: 500; color: var(--dim); margin-left: 3px; }
+  .metric .target { font: 500 14px var(--cond); color: var(--caution); }
+  .gauge { margin-top: 14px; }
+  .gauge .row { display: flex; justify-content: space-between; font-size: 13px; color: var(--dim); }
+  .gauge .row b { font: 600 16px var(--cond); color: var(--text); }
+  .bar { position: relative; height: 8px; margin-top: 5px; background: var(--ground); border-radius: 2px; }
+  .bar i { position: absolute; top: 0; bottom: 0; background: var(--friendly); border-radius: 2px; }
+  .bar .limit { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--caution); }
+  .bar .zero { position: absolute; top: -2px; bottom: -2px; left: 50%; width: 1px; background: var(--dim); }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 14px; }
+  .kv dt { color: var(--dim); }
+  .kv dd { margin: 0; text-align: right; font-family: var(--cond); font-size: 15px; }
+
+  /* ---------- timeline ---------- */
+  .timeline {
+    grid-area: time; border-top: 1px solid var(--rule); background: var(--panel);
+    display: grid; grid-template-columns: auto 1fr; gap: 0 14px; padding: 10px 16px 12px;
+  }
+  .transport { display: flex; align-items: center; gap: 8px; grid-column: 1 / -1; margin-bottom: 8px; }
+  .play {
+    width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--friendly);
+    background: rgba(118,199,242,.12); color: var(--friendly); cursor: pointer;
+    display: grid; place-items: center;
+  }
+  .clock { font: 600 20px var(--cond); min-width: 150px; }
+  .clock span { color: var(--dim); font-weight: 500; }
+  .speeds { display: flex; border: 1px solid var(--rule); border-radius: 4px; overflow: hidden; margin-left: auto; }
+  .speeds button {
+    background: none; border: 0; border-right: 1px solid var(--rule); padding: 5px 10px;
+    cursor: pointer; font: 500 14px var(--cond); color: var(--dim);
+  }
+  .speeds button:last-child { border-right: 0; }
+  .speeds button[aria-pressed="true"] { background: var(--panel-2); color: var(--friendly); }
+  .profile-label { font-size: 13px; color: var(--dim); writing-mode: vertical-rl; transform: rotate(180deg); text-align: center; }
+  .profile { position: relative; height: 96px; }
+  .profile canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: ew-resize; touch-action: none; border-radius: 3px; }
+
+  /* ---------- states ---------- */
+  .empty {
+    position: absolute; inset: 0; display: grid; place-content: center; text-align: center;
+    gap: 12px; padding: 24px; background: var(--ground);
+  }
+  .empty[hidden] { display: none; }
+  .empty h1 { margin: 0; font: 600 24px var(--cond); }
+  .empty p { margin: 0; color: var(--dim); max-width: 46ch; }
+  .empty code { color: var(--plan); }
+  .drop {
+    position: fixed; inset: 0; display: none; place-content: center; z-index: 10;
+    background: rgba(14,27,34,.88); border: 2px dashed var(--friendly);
+    font: 600 22px var(--cond); color: var(--friendly);
+  }
+  body.dragging .drop { display: grid; }
+  .toast {
+    position: fixed; left: 50%; bottom: 150px; transform: translateX(-50%);
+    background: var(--panel-2); border: 1px solid var(--caution); color: var(--text);
+    padding: 10px 14px; border-radius: 4px; max-width: 90vw; z-index: 11; display: none;
+  }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+  /* ---------- narrow screens ---------- */
+  @media (max-width: 900px) {
+    .app {
+      height: auto; min-height: 100vh;
+      grid-template-columns: minmax(0, 1fr);
+      overflow-x: hidden;
+      grid-template-rows: auto 56vh auto auto auto;
+      grid-template-areas: "head" "map" "time" "right" "left";
+    }
+    header { flex-wrap: wrap; gap: 10px; }
+    .run { order: 3; flex-basis: 100%; }
+    .run select { max-width: none; flex: 1; min-width: 0; }
+    .brand span { display: none; }
+    .left, .right { border: 0; border-top: 1px solid var(--rule); overflow: visible; }
+    .transport { flex-wrap: wrap; row-gap: 8px; }
+    .clock { min-width: 0; font-size: 18px; white-space: nowrap; }
+    .speeds { margin-left: 0; width: 100%; }
+    .speeds button { flex: 1; padding: 6px 0; }
+    .map-hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">Sortie replay <span>uav-sil-sim</span></div>
+    <div class="run">
+      <label class="sr" for="runSelect">Run</label>
+      <select id="runSelect"></select>
+      <span id="status" class="status"></span>
+    </div>
+    <button class="btn" id="openBtn" type="button">Open replay file</button>
+    <input id="fileInput" type="file" accept=".json,application/json" hidden>
+  </header>
+
+  <aside class="rail left" aria-label="Tracks and mission">
+    <div class="section">
+      <h2>Tracks</h2>
+      <div class="track">
+        <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true">
+          <path d="M0,-9 L7,7 L0,3 L-7,7 Z" fill="#76c7f2"/>
+        </svg>
+        <div><b>UAV-1</b><small id="trackSub">Fixed-wing, friendly</small></div>
+      </div>
+    </div>
+    <div class="section">
+      <h2>Mission plan</h2>
+      <ol class="wps" id="wpList"></ol>
+    </div>
+    <div class="section">
+      <h2>Events</h2>
+      <ul class="events" id="eventList"></ul>
+    </div>
+  </aside>
+
+  <main class="map" id="mapWrap">
+    <canvas id="map" aria-label="Map of the flight. Drag to pan, scroll or pinch to zoom."></canvas>
+    <div class="map-hint">Drag to pan, scroll to zoom</div>
+    <div class="map-tools">
+      <button class="btn" id="followBtn" type="button" aria-pressed="false">Follow</button>
+      <button class="btn" id="fitBtn" type="button">Fit mission</button>
+    </div>
+    <div class="empty" id="empty" hidden>
+      <h1>No replay loaded</h1>
+      <p>Run <code>./build/uav_sim --replay run.json</code>, then open or drop the file here.</p>
+      <div><button class="btn" id="emptyOpen" type="button">Open replay file</button></div>
+    </div>
+  </main>
+
+  <aside class="rail right" aria-label="Telemetry">
+    <div class="section">
+      <h2>Telemetry</h2>
+      <div class="readout">
+        <div class="metric"><div class="label">Altitude</div><div class="value" id="vAlt">–</div><div class="target" id="tAlt"></div></div>
+        <div class="metric"><div class="label">Airspeed</div><div class="value" id="vSpd">–</div><div class="target" id="tSpd"></div></div>
+        <div class="metric"><div class="label">Heading</div><div class="value" id="vHdg">–</div><div class="target" id="tHdg"></div></div>
+        <div class="metric"><div class="label">Flight path</div><div class="value" id="vGam">–</div><div class="target" id="tGam"></div></div>
+      </div>
+      <div class="gauge">
+        <div class="row"><span>Bank</span><b id="vBank">–</b></div>
+        <div class="bar" id="bankBar"><span class="zero"></span><i id="bankFill"></i><span class="limit" id="bankLimL"></span><span class="limit" id="bankLimR"></span></div>
+      </div>
+      <div class="gauge">
+        <div class="row"><span>Throttle</span><b id="vThr">–</b></div>
+        <div class="bar"><i id="thrFill" style="left:0"></i></div>
+      </div>
+    </div>
+    <div class="section">
+      <h2>Navigation</h2>
+      <dl class="kv">
+        <dt>Next waypoint</dt><dd id="vWp">–</dd>
+        <dt>Distance to go</dt><dd id="vDist">–</dd>
+        <dt>Position east</dt><dd id="vE">–</dd>
+        <dt>Position north</dt><dd id="vN">–</dd>
+        <dt>Ground speed</dt><dd id="vGs">–</dd>
+      </dl>
+    </div>
+    <div class="section">
+      <h2>Run summary</h2>
+      <dl class="kv" id="summary"></dl>
+    </div>
+  </aside>
+
+  <section class="timeline" aria-label="Playback">
+    <div class="transport">
+      <button class="play" id="playBtn" type="button" aria-label="Play">
+        <svg id="playIcon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2 L14 8 L4 14 Z" fill="currentColor"/></svg>
+      </button>
+      <button class="btn" id="restartBtn" type="button">Restart</button>
+      <div class="clock" id="clock">0:00.0 <span>/ 0:00.0</span></div>
+      <div class="speeds" role="group" aria-label="Playback speed" id="speeds"></div>
+    </div>
+    <div class="profile-label" aria-hidden="true">Altitude</div>
+    <div class="profile">
+      <canvas id="profile" tabindex="0" role="slider" aria-label="Mission time. Drag or use arrow keys to scrub." aria-valuemin="0"></canvas>
+    </div>
+  </section>
+</div>
+
+<div class="drop" aria-hidden="true">Drop a replay file to load it</div>
+<div class="toast" id="toast" role="alert"></div>
+
+<!-- Replay data is injected here by tools/build_viewer.py. Leave as null for an empty viewer. -->
+<script id="replay-data" type="application/json">null</script>
+
+<script>
+(() => {
+  "use strict";
+
+  const C = {
+    ground: "#0e1b22", rule: "#24414e", ruleSoft: "rgba(36,65,78,.55)",
+    friendly: "#76c7f2", plan: "#d9d3c2", caution: "#f0a93b", text: "#cfdde3", dim: "#6f8c99",
+  };
+  const SPEEDS = [1, 2, 5, 10, 20];
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const $ = (id) => document.getElementById(id);
+
+  // ---------------- state ----------------
+  let runs = [];
+  let run = null;          // current replay
+  let F = {};              // field name -> column index
+  let t = 0, playing = false, speed = 5, lastTick = 0;
+  let view = { cx: 0, cy: 0, scale: 0.3 }; // world center (m) and px per m
+  let follow = false;
+  let missionCenter = [0, 0];
+
+  // ---------------- loading ----------------
+  function normalize(data) {
+    if (!data) return [];
+    const list = Array.isArray(data.runs) ? data.runs : [data];
+    return list.filter(r => r && r.format && String(r.format).startsWith("uav-sil-sim/replay"));
+  }
+
+  function setRuns(list, keepIndex = 0) {
+    runs = list;
+    const sel = $("runSelect");
+    sel.innerHTML = "";
+    runs.forEach((r, i) => {
+      const o = document.createElement("option");
+      o.value = i; o.textContent = r.name || `Run ${i + 1}`;
+      sel.appendChild(o);
+    });
+    sel.disabled = runs.length < 2;
+    $("empty").hidden = runs.length > 0;
+    if (runs.length) selectRun(Math.min(keepIndex, runs.length - 1));
+  }
+
+  function selectRun(i) {
+    run = runs[i];
+    $("runSelect").value = i;
+    F = {};
+    run.fields.forEach((f, k) => (F[f] = k));
+    t = 0; playing = false; updatePlayIcon();
+    buildLists();
+    fitMission();
+    resizeAll();
+    render();
+  }
+
+  function loadFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const list = normalize(JSON.parse(reader.result));
+        if (!list.length) throw new Error();
+        list.forEach(r => { if (!r.name) r.name = file.name; });
+        const start = runs.length;
+        setRuns(runs.concat(list), start);
+      } catch {
+        toast(`${file.name} isn't a uav-sil-sim replay. Make one with ./build/uav_sim --replay run.json`);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg; el.style.display = "block";
+    clearTimeout(toast.h); toast.h = setTimeout(() => (el.style.display = "none"), 5000);
+  }
+
+  // ---------------- sampling ----------------
+  const duration = () => run.frames[run.frames.length - 1][F.t];
+
+  function frameIndex(time) {
+    const fr = run.frames;
+    let lo = 0, hi = fr.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (fr[mid][F.t] <= time) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  function lerpAngle(a, b, u) {
+    let d = ((b - a + 540) % 360) - 180;
+    return a + d * u;
+  }
+
+  function sample(time) {
+    const fr = run.frames;
+    const i = frameIndex(time);
+    const a = fr[i], b = fr[Math.min(i + 1, fr.length - 1)];
+    const span = b[F.t] - a[F.t];
+    const u = span > 0 ? Math.min(1, Math.max(0, (time - a[F.t]) / span)) : 0;
+    const L = (k) => a[F[k]] + (b[F[k]] - a[F[k]]) * u;
+    return {
+      t: time, e: L("e"), n: L("n"), alt: L("alt"), speed: L("speed"),
+      heading: (lerpAngle(a[F.heading], b[F.heading], u) + 360) % 360,
+      bank: L("bank"), gamma: L("gamma"), throttle: L("throttle"),
+      tgtHeading: (a[F.tgtHeading] + 360) % 360, tgtAlt: a[F.tgtAlt], tgtSpeed: a[F.tgtSpeed],
+      wp: a[F.wp], index: i,
+    };
+  }
+
+  // ---------------- side panels ----------------
+  function buildLists() {
+    const wl = $("wpList");
+    wl.innerHTML = "";
+    run.waypoints.forEach((w, i) => {
+      const li = document.createElement("li");
+      li.innerHTML = `<span class="id">WP${i + 1}</span><span class="meta">${Math.round(w.alt)} m at ${Math.round(w.speed)} m/s</span><span class="meta">${fmtKm(w.e)} east, ${fmtKm(w.n)} north</span>`;
+      wl.appendChild(li);
+    });
+
+    const el = $("eventList");
+    el.innerHTML = "";
+    run.events.forEach(ev => {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.t = ev.t;
+      b.innerHTML = `<time>${fmtTime(ev.t, false)}</time><span>${ev.text}</span>`;
+      b.addEventListener("click", () => { t = Math.min(ev.t, duration()); render(); });
+      li.appendChild(b);
+      el.appendChild(li);
+    });
+
+    const r = run.result, c = run.config;
+    const wind = Math.hypot(c.wind[0], c.wind[1]);
+    $("summary").innerHTML = `
+      <dt>Outcome</dt><dd>${r.complete ? "Mission complete" : "Incomplete"}</dd>
+      <dt>Waypoints</dt><dd>${r.waypointsReached} of ${run.waypoints.length}</dd>
+      <dt>Flight time</dt><dd>${fmtTime(r.time, false)}</dd>
+      <dt>Lowest altitude</dt><dd>${r.minAltitude.toFixed(1)} m</dd>
+      <dt>Max bank</dt><dd>${r.maxBankDeg.toFixed(1)}° of ${c.maxBankDeg.toFixed(0)}°</dd>
+      <dt>Wind</dt><dd>${wind ? `${wind.toFixed(1)} m/s from ${Math.round((Math.atan2(-c.wind[0], -c.wind[1]) * 180 / Math.PI + 360) % 360)}°` : "Calm"}</dd>
+      <dt>Integrator</dt><dd>${c.integrator}, ${c.physicsHz.toFixed(0)} Hz physics</dd>`;
+
+    const st = $("status");
+    st.textContent = r.complete ? `Complete in ${fmtTime(r.time, false)}` : "Did not complete";
+    st.className = "status " + (r.complete ? "ok" : "bad");
+
+    $("profile").setAttribute("aria-valuemax", duration().toFixed(1));
+  }
+
+  function updatePanels(s) {
+    $("vAlt").innerHTML = `${s.alt.toFixed(0)}<small>m</small>`;
+    $("tAlt").textContent = `target ${s.tgtAlt.toFixed(0)} m`;
+    $("vSpd").innerHTML = `${s.speed.toFixed(1)}<small>m/s</small>`;
+    $("tSpd").textContent = `target ${s.tgtSpeed.toFixed(0)} m/s`;
+    $("vHdg").innerHTML = `${pad3(s.heading)}<small>°</small>`;
+    $("tHdg").textContent = `target ${pad3(s.tgtHeading)}°`;
+    const g = Math.abs(s.gamma) < 0.05 ? 0 : s.gamma;
+    $("vGam").innerHTML = `${g > 0 ? "+" : g < 0 ? "−" : ""}${Math.abs(g).toFixed(1)}<small>°</small>`;
+    $("tGam").textContent = s.gamma > 0.5 ? "climbing" : s.gamma < -0.5 ? "descending" : "level";
+
+    const lim = run.config.maxBankDeg, span = 45;
+    $("vBank").textContent = `${s.bank >= 0 ? "R" : "L"} ${Math.abs(s.bank).toFixed(1)}°`;
+    const bf = $("bankFill");
+    const pct = (v) => 50 + (v / span) * 50;
+    bf.style.left = `${Math.min(50, pct(s.bank))}%`;
+    bf.style.width = `${Math.abs(pct(s.bank) - 50)}%`;
+    bf.style.background = Math.abs(s.bank) >= lim - 0.5 ? C.caution : C.friendly;
+    $("bankLimL").style.left = `${pct(-lim)}%`;
+    $("bankLimR").style.left = `${pct(lim)}%`;
+
+    $("vThr").textContent = `${Math.round(s.throttle * 100)}%`;
+    $("thrFill").style.width = `${s.throttle * 100}%`;
+
+    const total = run.waypoints.length;
+    const wpI = Math.min(s.wp, total - 1);
+    const done = s.wp >= total || t >= duration() - 1e-6;
+    if (done) {
+      $("vWp").textContent = "Mission complete";
+      $("vDist").textContent = "–";
+    } else {
+      const w = run.waypoints[wpI];
+      $("vWp").textContent = `WP${wpI + 1} of ${total}`;
+      $("vDist").textContent = fmtDist(Math.hypot(w.e - s.e, w.n - s.n));
+    }
+    $("vE").textContent = `${s.e.toFixed(0)} m`;
+    $("vN").textContent = `${s.n.toFixed(0)} m`;
+    const gs = groundSpeed(s.index);
+    $("vGs").textContent = gs == null ? "–" : `${gs.toFixed(1)} m/s`;
+
+    [...$("wpList").children].forEach((li, i) => {
+      li.classList.toggle("done", i < s.wp || done);
+      li.classList.toggle("active", i === s.wp && !done);
+    });
+    [...$("eventList").querySelectorAll("button")].forEach(b => {
+      b.classList.toggle("past", +b.dataset.t <= t + 1e-6);
+    });
+
+    $("clock").innerHTML = `${fmtTime(t, true)} <span>/ ${fmtTime(duration(), true)}</span>`;
+    $("profile").setAttribute("aria-valuenow", t.toFixed(1));
+    $("profile").setAttribute("aria-valuetext", `${fmtTime(t, true)}, altitude ${s.alt.toFixed(0)} meters`);
+  }
+
+  function groundSpeed(i) {
+    const fr = run.frames;
+    const a = fr[Math.max(0, i - 1)], b = fr[Math.min(fr.length - 1, i + 1)];
+    const dt = b[F.t] - a[F.t];
+    if (dt <= 0) return null;
+    return Math.hypot(b[F.e] - a[F.e], b[F.n] - a[F.n]) / dt;
+  }
+
+  // ---------------- map ----------------
+  const map = $("map");
+  const mctx = map.getContext("2d");
+  let mw = 0, mh = 0;
+
+  function toScreen(e, n) {
+    return [mw / 2 + (e - view.cx) * view.scale, mh / 2 - (n - view.cy) * view.scale];
+  }
+  function toWorld(x, y) {
+    return [view.cx + (x - mw / 2) / view.scale, view.cy - (y - mh / 2) / view.scale];
+  }
+
+  function fitMission() {
+    if (!run) return;
+    let minE = Infinity, maxE = -Infinity, minN = Infinity, maxN = -Infinity;
+    const add = (e, n) => { minE = Math.min(minE, e); maxE = Math.max(maxE, e); minN = Math.min(minN, n); maxN = Math.max(maxN, n); };
+    run.waypoints.forEach(w => add(w.e, w.n));
+    for (let i = 0; i < run.frames.length; i += 5) add(run.frames[i][F.e], run.frames[i][F.n]);
+    view.cx = (minE + maxE) / 2;
+    view.cy = (minN + maxN) / 2;
+    missionCenter = [view.cx, view.cy];
+    // Leave room for waypoint labels and the aircraft tag around the edges.
+    const padX = mw < 500 ? 75 : 120, padY = mw < 500 ? 60 : 80;
+    const w = Math.max(maxE - minE, 200), h = Math.max(maxN - minN, 200);
+    view.scale = Math.min((mw - padX * 2) / w, (mh - padY * 2) / h) || 0.3;
+  }
+
+  function niceStep(pxPerM) {
+    const targetPx = 90, m = targetPx / pxPerM;
+    const p = Math.pow(10, Math.floor(Math.log10(m)));
+    for (const k of [1, 2, 2.5, 5, 10]) if (k * p >= m) return k * p;
+    return 10 * p;
+  }
+
+  function drawMap(s) {
+    const ctx = mctx;
+    ctx.clearRect(0, 0, mw, mh);
+    ctx.fillStyle = C.ground;
+    ctx.fillRect(0, 0, mw, mh);
+
+    // Grid
+    const step = niceStep(view.scale);
+    const [e0, n1] = toWorld(0, 0), [e1, n0] = toWorld(mw, mh);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = C.ruleSoft;
+    ctx.beginPath();
+    for (let e = Math.ceil(e0 / step) * step; e <= e1; e += step) {
+      const [x] = toScreen(e, 0); ctx.moveTo(Math.round(x) + .5, 0); ctx.lineTo(Math.round(x) + .5, mh);
+    }
+    for (let n = Math.ceil(n0 / step) * step; n <= n1; n += step) {
+      const [, y] = toScreen(0, n); ctx.moveTo(0, Math.round(y) + .5); ctx.lineTo(mw, Math.round(y) + .5);
+    }
+    ctx.stroke();
+
+    // Range rings around home (first frame)
+    const home = run.frames[0];
+    const [hx, hy] = toScreen(home[F.e], home[F.n]);
+    const ringStep = niceStep(view.scale / 2.2);
+    ctx.strokeStyle = C.ruleSoft;
+    ctx.fillStyle = C.dim;
+    ctx.font = "500 12px 'Barlow Semi Condensed', sans-serif";
+    for (let r = ringStep, k = 0; k < 8; r += ringStep, k++) {
+      const rp = r * view.scale;
+      if (rp > Math.hypot(mw, mh)) break;
+      ctx.beginPath(); ctx.arc(hx, hy, rp, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillText(fmtDist(r), hx + rp * 0.707 + 4, hy - rp * 0.707 - 4);
+    }
+    // Home marker
+    ctx.strokeStyle = C.plan; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(hx, hy, 6, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(hx - 10, hy); ctx.lineTo(hx + 10, hy); ctx.moveTo(hx, hy - 10); ctx.lineTo(hx, hy + 10); ctx.stroke();
+    const homeWp = run.waypoints.findIndex(w => {
+      const [x, y] = toScreen(w.e, w.n);
+      return Math.hypot(x - hx, y - hy) < 24;
+    });
+    if (homeWp < 0) {
+      ctx.fillStyle = C.plan; ctx.textAlign = "right"; ctx.fillText("Home", hx - 12, hy + 20); ctx.textAlign = "left";
+    }
+
+    // Planned route
+    ctx.setLineDash([6, 6]);
+    ctx.strokeStyle = "rgba(217,211,194,.55)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    run.waypoints.forEach(w => { const [x, y] = toScreen(w.e, w.n); ctx.lineTo(x, y); });
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Waypoints
+    const done = t >= duration() - 1e-6;
+    run.waypoints.forEach((w, i) => {
+      const [x, y] = toScreen(w.e, w.n);
+      const active = i === s.wp && !done;
+      const passed = i < s.wp || done;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = passed ? C.ground : (active ? C.caution : C.plan);
+      ctx.strokeStyle = active ? C.caution : C.plan;
+      ctx.lineWidth = 2;
+      ctx.fillRect(-6, -6, 12, 12);
+      ctx.strokeRect(-6, -6, 12, 12);
+      ctx.restore();
+      if (active) {
+        ctx.strokeStyle = C.caution; ctx.lineWidth = 1;
+        const pulse = reduceMotion.matches ? 0 : 3 * Math.sin(performance.now() / 300);
+        ctx.beginPath(); ctx.arc(x, y, 16 + pulse, 0, Math.PI * 2); ctx.stroke();
+      }
+      // Label on a small backing plate, placed away from the mission center
+      // so it doesn't sit on top of the route lines.
+      const [mcx, mcy] = toScreen(missionCenter[0], missionCenter[1]);
+      const right = x >= mcx, below = y >= mcy;
+      const l1 = `WP${i + 1}`;
+      const l2 = `${Math.round(w.alt)} m${i === homeWp ? ", home" : ""}`;
+      ctx.font = "600 14px 'Barlow Semi Condensed', sans-serif";
+      const bw = Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width + 2) + 12;
+      const bx = Math.max(4, Math.min(mw - bw - 4, right ? x + 14 : x - 14 - bw));
+      const by = below ? y + 10 : y - 46;
+      ctx.fillStyle = "rgba(14,27,34,.85)";
+      ctx.fillRect(bx, by, bw, 36);
+      ctx.fillStyle = active ? C.caution : (passed ? C.dim : C.plan);
+      ctx.fillText(l1, bx + 6, by + 15);
+      ctx.font = "500 12px 'Barlow Semi Condensed', sans-serif";
+      ctx.fillText(l2, bx + 6, by + 30);
+    });
+
+    // Flown track: full history faint, recent minute bright
+    const fr = run.frames;
+    const last = s.index;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(118,199,242,.55)";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let i = 0; i <= last; i++) {
+      const [x, y] = toScreen(fr[i][F.e], fr[i][F.n]);
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    const [sx, sy] = toScreen(s.e, s.n);
+    ctx.lineTo(sx, sy);
+    ctx.stroke();
+
+    const recent = 60; // seconds of bright trail
+    for (let i = Math.max(1, last - recent * 10); i <= last; i++) {
+      const age = t - fr[i][F.t];
+      const a = Math.max(0, 1 - age / recent);
+      const [x0, y0] = toScreen(fr[i - 1][F.e], fr[i - 1][F.n]);
+      const [x1, y1] = toScreen(fr[i][F.e], fr[i][F.n]);
+      ctx.strokeStyle = `rgba(118,199,242,${0.55 + 0.45 * a})`;
+      ctx.lineWidth = 2.5 + a;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
+    if (last >= 0) {
+      const [x0, y0] = toScreen(fr[last][F.e], fr[last][F.n]);
+      ctx.strokeStyle = C.friendly; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(sx, sy); ctx.stroke();
+    }
+
+    // Heading leader: where the aircraft will be in 10 s
+    const hr = s.heading * Math.PI / 180;
+    const lead = s.speed * 10 * view.scale;
+    ctx.strokeStyle = C.friendly; ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + Math.sin(hr) * lead, sy - Math.cos(hr) * lead); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Aircraft glyph, rotated to heading, squashed with bank
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(hr);
+    const squash = Math.cos(s.bank * Math.PI / 180);
+    ctx.scale(squash, 1);
+    ctx.fillStyle = C.friendly;
+    ctx.strokeStyle = C.ground;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -13); ctx.lineTo(10, 10); ctx.lineTo(0, 5); ctx.lineTo(-10, 10); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+
+    // Label tag
+    const tag = [`UAV-1`, `${s.alt.toFixed(0)} m  ${s.speed.toFixed(0)} m/s`];
+    ctx.font = "600 13px 'Barlow Semi Condensed', sans-serif";
+    const tw = Math.max(ctx.measureText(tag[0]).width, ctx.measureText(tag[1]).width) + 14;
+    // Keep the tag on screen: flip it to the other side near the edges.
+    const tx = sx + 18 + tw > mw - 4 ? sx - 18 - tw : sx + 18;
+    const ty = sy + 14 + 38 > mh - 4 ? sy - 14 - 38 : sy + 14;
+    ctx.fillStyle = "rgba(19,38,48,.92)";
+    ctx.strokeStyle = C.friendly; ctx.lineWidth = 1;
+    ctx.fillRect(tx, ty, tw, 38); ctx.strokeRect(tx + .5, ty + .5, tw - 1, 37);
+    ctx.fillStyle = C.friendly; ctx.fillText(tag[0], tx + 7, ty + 15);
+    ctx.fillStyle = C.text; ctx.font = "500 13px 'Barlow Semi Condensed', sans-serif"; ctx.fillText(tag[1], tx + 7, ty + 31);
+
+    // North arrow + scale bar + wind
+    const narrow = mw < 600;
+    drawNorth(ctx, 26, narrow ? 34 : 58);
+    drawScale(ctx, 16, mh - 22, step);
+    const wv = run.config.wind;
+    if (wv && (wv[0] || wv[1])) drawWind(ctx, narrow ? 70 : 80, narrow ? 34 : 58, wv);
+  }
+
+  function drawNorth(ctx, x, y) {
+    ctx.fillStyle = C.dim; ctx.strokeStyle = C.dim; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(x, y - 16); ctx.lineTo(x + 7, y + 6); ctx.lineTo(x, y + 1); ctx.lineTo(x - 7, y + 6); ctx.closePath(); ctx.fill();
+    ctx.font = "600 13px 'Barlow Semi Condensed', sans-serif";
+    ctx.textAlign = "center"; ctx.fillText("N", x, y + 22); ctx.textAlign = "left";
+  }
+
+  function drawScale(ctx, x, y, step) {
+    const px = step * view.scale;
+    ctx.strokeStyle = C.text; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x, y - 5); ctx.lineTo(x, y); ctx.lineTo(x + px, y); ctx.lineTo(x + px, y - 5); ctx.stroke();
+    ctx.fillStyle = C.text; ctx.font = "500 13px 'Barlow Semi Condensed', sans-serif";
+    ctx.fillText(fmtDist(step), x + px + 8, y + 1);
+  }
+
+  function drawWind(ctx, x, y, w) {
+    const mag = Math.hypot(w[0], w[1]);
+    const ang = Math.atan2(w[0], w[1]); // direction the wind blows toward
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+    ctx.strokeStyle = C.caution; ctx.fillStyle = C.caution; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, 14); ctx.lineTo(0, -10); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(5, -8); ctx.lineTo(-5, -8); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = C.caution; ctx.font = "500 12px 'Barlow Semi Condensed', sans-serif";
+    ctx.textAlign = "center"; ctx.fillText(`wind ${mag.toFixed(0)} m/s`, x, y + 30); ctx.textAlign = "left";
+  }
+
+  // Pan, zoom, pinch
+  const pointers = new Map();
+  let pinchDist = 0;
+  map.addEventListener("pointerdown", (e) => {
+    map.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDist = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    }
+  });
+  map.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    const prev = pointers.get(e.pointerId);
+    pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
+    if (pointers.size === 1) {
+      setFollow(false);
+      view.cx -= (e.offsetX - prev[0]) / view.scale;
+      view.cy += (e.offsetY - prev[1]) / view.scale;
+    } else if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinchDist) zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d / pinchDist);
+      pinchDist = d;
+    }
+    render();
+  });
+  const endPointer = (e) => { pointers.delete(e.pointerId); if (pointers.size < 2) pinchDist = 0; };
+  map.addEventListener("pointerup", endPointer);
+  map.addEventListener("pointercancel", endPointer);
+  map.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0015));
+    render();
+  }, { passive: false });
+  map.addEventListener("dblclick", () => { setFollow(false); fitMission(); render(); });
+
+  function zoomAt(x, y, factor) {
+    const [we, wn] = toWorld(x, y);
+    view.scale = Math.min(20, Math.max(0.02, view.scale * factor));
+    if (!follow) {
+      view.cx = we - (x - mw / 2) / view.scale;
+      view.cy = wn + (y - mh / 2) / view.scale;
+    }
+  }
+
+  function setFollow(on) {
+    follow = on;
+    $("followBtn").setAttribute("aria-pressed", String(on));
+  }
+  $("followBtn").addEventListener("click", () => { setFollow(!follow); render(); });
+  $("fitBtn").addEventListener("click", () => { setFollow(false); fitMission(); render(); });
+
+  // ---------------- altitude profile / scrubber ----------------
+  const prof = $("profile");
+  const pctx = prof.getContext("2d");
+  let pw = 0, ph = 0;
+
+  function drawProfile() {
+    const ctx = pctx, fr = run.frames, D = duration();
+    ctx.clearRect(0, 0, pw, ph);
+    ctx.fillStyle = C.ground;
+    ctx.fillRect(0, 0, pw, ph);
+
+    let lo = Infinity, hi = -Infinity;
+    for (const f of fr) { lo = Math.min(lo, f[F.alt], f[F.tgtAlt]); hi = Math.max(hi, f[F.alt], f[F.tgtAlt]); }
+    const padY = (hi - lo) * 0.15 || 10;
+    lo -= padY; hi += padY;
+    const top = 6, bottom = ph - 20;
+    const X = (tm) => (tm / D) * pw;
+    const Y = (a) => bottom - ((a - lo) / (hi - lo)) * (bottom - top);
+
+    // Altitude gridlines
+    ctx.strokeStyle = C.ruleSoft; ctx.lineWidth = 1; ctx.fillStyle = C.dim;
+    ctx.font = "500 11px 'Barlow Semi Condensed', sans-serif";
+    const step = niceStep((bottom - top) / (hi - lo) * 2.5);
+    for (let a = Math.ceil(lo / step) * step; a <= hi; a += step) {
+      const y = Math.round(Y(a)) + .5;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke();
+      ctx.fillText(`${a.toFixed(0)} m`, 4, y - 3);
+    }
+
+    // Played region
+    ctx.fillStyle = "rgba(118,199,242,.07)";
+    ctx.fillRect(0, top, X(t), bottom - top);
+
+    // Target altitude (stepped)
+    ctx.strokeStyle = C.caution; ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    fr.forEach((f, i) => {
+      const x = X(f[F.t]), y = Y(f[F.tgtAlt]);
+      if (!i) ctx.moveTo(x, y);
+      else { ctx.lineTo(x, Y(fr[i - 1][F.tgtAlt])); ctx.lineTo(x, y); }
+    });
+    ctx.stroke(); ctx.setLineDash([]);
+
+    // Actual altitude: bright up to now, dim after
+    const idx = frameIndex(t);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(118,199,242,.35)";
+    ctx.beginPath();
+    fr.forEach((f, i) => { const x = X(f[F.t]), y = Y(f[F.alt]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.stroke();
+    ctx.strokeStyle = C.friendly;
+    ctx.beginPath();
+    for (let i = 0; i <= idx; i++) { const x = X(fr[i][F.t]), y = Y(fr[i][F.alt]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    ctx.stroke();
+
+    // Event ticks
+    ctx.font = "600 11px 'Barlow Semi Condensed', sans-serif";
+    run.events.forEach(ev => {
+      if (ev.kind !== "waypoint") return;
+      const x = Math.round(X(ev.t)) + .5;
+      ctx.strokeStyle = C.plan; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, bottom); ctx.lineTo(x, bottom + 6); ctx.stroke();
+      ctx.fillStyle = ev.t <= t ? C.plan : C.dim;
+      const label = ev.text.replace("Reached ", "");
+      ctx.textAlign = x > pw - 30 ? "right" : "center";
+      ctx.fillText(label, x, ph - 3);
+      ctx.textAlign = "left";
+    });
+
+    // Playhead
+    const s = sample(t);
+    const px = X(t);
+    ctx.strokeStyle = C.text; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke();
+    ctx.fillStyle = C.friendly; ctx.strokeStyle = C.ground; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(px, Y(s.alt), 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
+
+  let scrubbing = false;
+  function scrubTo(x) {
+    t = Math.max(0, Math.min(duration(), (x / pw) * duration()));
+    render();
+  }
+  prof.addEventListener("pointerdown", (e) => { if (!run) return; scrubbing = true; prof.setPointerCapture(e.pointerId); scrubTo(e.offsetX); });
+  prof.addEventListener("pointermove", (e) => { if (scrubbing) scrubTo(e.offsetX); });
+  prof.addEventListener("pointerup", () => (scrubbing = false));
+  prof.addEventListener("pointercancel", () => (scrubbing = false));
+  prof.addEventListener("keydown", (e) => {
+    if (!run) return;
+    const big = e.shiftKey ? 10 : 1;
+    if (e.key === "ArrowRight") { t = Math.min(duration(), t + big); render(); e.preventDefault(); }
+    if (e.key === "ArrowLeft") { t = Math.max(0, t - big); render(); e.preventDefault(); }
+    if (e.key === "Home") { t = 0; render(); e.preventDefault(); }
+    if (e.key === "End") { t = duration(); render(); e.preventDefault(); }
+  });
+
+  // ---------------- transport ----------------
+  const speedsEl = $("speeds");
+  SPEEDS.forEach(v => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = `${v}×`;
+    b.setAttribute("aria-pressed", String(v === speed));
+    b.addEventListener("click", () => {
+      speed = v;
+      [...speedsEl.children].forEach(c => c.setAttribute("aria-pressed", String(c === b)));
+    });
+    speedsEl.appendChild(b);
+  });
+
+  function updatePlayIcon() {
+    $("playIcon").innerHTML = playing
+      ? '<rect x="3" y="2" width="4" height="12" fill="currentColor"/><rect x="9" y="2" width="4" height="12" fill="currentColor"/>'
+      : '<path d="M4 2 L14 8 L4 14 Z" fill="currentColor"/>';
+    $("playBtn").setAttribute("aria-label", playing ? "Pause" : "Play");
+  }
+  function togglePlay() {
+    if (!run) return;
+    if (!playing && t >= duration() - 1e-6) t = 0;
+    playing = !playing;
+    lastTick = performance.now();
+    updatePlayIcon();
+  }
+  $("playBtn").addEventListener("click", togglePlay);
+  $("restartBtn").addEventListener("click", () => { if (!run) return; t = 0; render(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === " " && !["BUTTON", "SELECT", "INPUT"].includes(document.activeElement.tagName)) {
+      e.preventDefault(); togglePlay();
+    }
+  });
+
+  // ---------------- file loading UI ----------------
+  const fileInput = $("fileInput");
+  $("openBtn").addEventListener("click", () => fileInput.click());
+  $("emptyOpen").addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => { if (fileInput.files[0]) loadFile(fileInput.files[0]); fileInput.value = ""; });
+  $("runSelect").addEventListener("change", (e) => selectRun(+e.target.value));
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; document.body.classList.add("dragging"); });
+  window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => {
+    e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+    const f = e.dataTransfer.files[0];
+    if (f) loadFile(f);
+  });
+
+  // ---------------- render loop ----------------
+  function render() {
+    if (!run) return;
+    const s = sample(t);
+    if (follow) { view.cx = s.e; view.cy = s.n; }
+    drawMap(s);
+    drawProfile();
+    updatePanels(s);
+  }
+
+  function tick(now) {
+    if (playing && run) {
+      t += ((now - lastTick) / 1000) * speed;
+      if (t >= duration()) { t = duration(); playing = false; updatePlayIcon(); }
+    }
+    lastTick = now;
+    if (run) render();
+    requestAnimationFrame(tick);
+  }
+
+  function sizeCanvas(cv, ctx) {
+    const r = cv.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = Math.max(1, Math.round(r.width * dpr));
+    cv.height = Math.max(1, Math.round(r.height * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return [r.width, r.height];
+  }
+  function resizeAll() {
+    const first = mw === 0;
+    [mw, mh] = sizeCanvas(map, mctx);
+    [pw, ph] = sizeCanvas(prof, pctx);
+    if (first && run) fitMission();
+    render();
+  }
+  new ResizeObserver(resizeAll).observe($("mapWrap"));
+  new ResizeObserver(resizeAll).observe(prof.parentElement);
+
+  // ---------------- formatting ----------------
+  function fmtTime(sec, tenths) {
+    const m = Math.floor(sec / 60), s = sec - m * 60;
+    return `${m}:${(tenths ? s.toFixed(1) : Math.floor(s).toString()).padStart(tenths ? 4 : 2, "0")}`;
+  }
+  function fmtDist(m) { return m >= 1000 ? `${(m / 1000).toFixed(m % 1000 ? 1 : 0)} km` : `${Math.round(m)} m`; }
+  function fmtKm(m) { return Math.abs(m) >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`; }
+  function pad3(deg) { return String(Math.round(deg) % 360).padStart(3, "0"); }
+
+  // ---------------- boot ----------------
+  let embedded = null;
+  try { embedded = JSON.parse($("replay-data").textContent); } catch { embedded = null; }
+  setRuns(normalize(embedded));
+  resizeAll();
+  requestAnimationFrame((now) => { lastTick = now; tick(now); });
+})();
+</script>
+</body>
+</html>

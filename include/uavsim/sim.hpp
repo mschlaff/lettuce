@@ -19,6 +19,18 @@ struct SimConfig {
     Integrator integrator = Integrator::RK4;
 };
 
+// One control-rate snapshot, passed to an optional observer (used for
+// replay recording, live visualization, or custom analysis).
+struct Frame {
+    double time = 0.0;
+    AircraftState state;
+    ControlInputs inputs;
+    AutopilotTargets targets;
+    std::size_t waypointIndex = 0;
+};
+
+using FrameObserver = std::function<void(const Frame&)>;
+
 struct SimResult {
     double time = 0.0;
     bool missionComplete = false;
@@ -36,9 +48,14 @@ public:
     // If `csv` is non-null, logs one row per control step.
     SimResult run(std::ostream* csv = nullptr);
 
+    // Called once per control step (and once more when the mission ends).
+    void setObserver(FrameObserver obs) { observer_ = std::move(obs); }
+
     const Aircraft& aircraft() const { return ac_; }
+    const Navigator& navigator() const { return nav_; }
 
 private:
+    FrameObserver observer_;
     Aircraft ac_;
     Autopilot ap_;
     Navigator nav_;

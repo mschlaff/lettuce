@@ -6,6 +6,9 @@
 #include <string>
 #include <vector>
 
+#include <sstream>
+
+#include "uavsim/replay.hpp"
 #include "uavsim/sim.hpp"
 
 using namespace uavsim;
@@ -191,6 +194,31 @@ TEST(simulation_is_deterministic) {
     const Vec3 a = runOnce();
     const Vec3 b = runOnce();
     CHECK(a.x == b.x && a.y == b.y && a.z == b.z);
+}
+
+// ---------- replay ----------
+
+TEST(replay_records_events_and_downsamples) {
+    AircraftState s;
+    s.pos = {0, 0, 100};
+    std::vector<Waypoint> wps = {{{0, 1000, 100}}, {{0, 0, 100}}};
+    Simulation sim(Aircraft({}, s), Autopilot{}, Navigator{wps});
+    ReplayRecorder rec(10.0);
+    sim.setObserver([&rec](const Frame& f) { rec.onFrame(f); });
+    const SimResult r = sim.run();
+
+    CHECK(r.missionComplete);
+    // Two waypoint events plus the start event.
+    CHECK(rec.events().size() == 3);
+    CHECK(rec.events()[1].kind == "waypoint");
+    // ~10 frames per second of flight.
+    const double expected = r.time * 10.0;
+    CHECK(std::abs(static_cast<double>(rec.frameCount()) - expected) < 3.0);
+
+    std::ostringstream json;
+    rec.write(json, "test", wps, {}, SimConfig{}, AircraftParams{}, r);
+    CHECK(json.str().find("\"format\": \"uav-sil-sim/replay@1\"") != std::string::npos);
+    CHECK(json.str().find("Mission complete") != std::string::npos);
 }
 
 }  // namespace

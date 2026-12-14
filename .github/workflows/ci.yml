@@ -21,5 +21,8 @@ jobs:
         run: cmake --build build -j
       - name: Test
         run: ctest --test-dir build --output-on-failure
-      - name: Fly demo mission
-        run: ./build/uav_sim
+      - name: Fly demo mission and record replays
+        run: |
+          ./build/uav_sim --replay calm.json
+          ./build/uav_sim --wind 6 -3 --replay wind.json
+          python3 tools/build_viewer.py viewer.html calm.json wind.json

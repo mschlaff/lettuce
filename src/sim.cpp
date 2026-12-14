@@ -28,9 +28,11 @@ SimResult Simulation::run(std::ostream* csv) {
             if (nav_.done()) {
                 r.time = t;
                 r.missionComplete = true;
+                if (observer_) observer_({t, ac_.state(), u, targets, nav_.currentIndex()});
                 break;
             }
             u = ap_.update(ac_.state(), targets, controlDt);
+            if (observer_) observer_({t, ac_.state(), u, targets, nav_.currentIndex()});
 
             if (csv) {
                 const AircraftState& s = ac_.state();
