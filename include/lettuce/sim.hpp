@@ -75,6 +75,12 @@ struct SimResult {
     double maxEstError = 0.0;    // m, horizontal, estimate vs truth
     double maxCrossTrack = 0.0;  // m, true distance off the planned route while flying the mission
     double rmsCrossTrack = 0.0;  // m, RMS of the same
+    // How often the true position was inside the EKF's own 95% ellipse
+    // (sensors on only). A consistent filter scores about 0.95: much lower
+    // means it is overconfident, much higher means it is too cautious.
+    long navChecks = 0;
+    long navInside = 0;
+    double navCoverage() const { return navChecks ? static_cast<double>(navInside) / static_cast<double>(navChecks) : 1.0; }
     std::vector<SimEvent> events;
 };
 
@@ -89,6 +95,10 @@ public:
     // contact) or maxTime is reached. If `csv` is non-null, logs one row
     // per control step.
     SimResult run(std::ostream* csv = nullptr);
+
+    // Overrides the aircraft model the autopilot uses for feed-forward
+    // (by default, the true one).
+    void setAutopilotModel(const AircraftParams& p) { ap_.setModel(p); }
 
     // Called once per control step (and once more when the flight ends).
     void setObserver(FrameObserver obs) { observer_ = std::move(obs); }

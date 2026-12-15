@@ -1,15 +1,21 @@
 #pragma once
-// 7-state extended Kalman filter for navigation.
+// 9-state extended Kalman filter for navigation.
 //
-// State x = [e, n, h, windE, windN, headingBias, baroBias]
+// State x = [e, n, h, windE, windN, headingBias, baroBias, gustE, gustN]
+//
+// Wind is split into a slowly drifting mean (random walk) and gusts that
+// decay back to zero within seconds (first-order Gauss-Markov). With GPS,
+// the gust states follow the gusts; when GPS is lost they fade out, so
+// dead reckoning uses the mean wind rather than whatever gust was blowing
+// at the moment the signal dropped.
 //
 // Predict (every control step), driven by the airspeed, heading and flight
 // path angle sensors:
 //   psi   = headingMeasured - headingBias
-//   e'    = Va cos(gamma) sin(psi) + windE
-//   n'    = Va cos(gamma) cos(psi) + windN
+//   e'    = Va cos(gamma) sin(psi) + windE + gustE
+//   n'    = Va cos(gamma) cos(psi) + windN + gustN
 //   h'    = Va sin(gamma)
-//   wind, biases: random walk
+//   wind, biases: random walk;  gust' = -gust / tau + noise
 //
 // Update (when measurements arrive), one scalar at a time, so there is no
 // matrix inverse anywhere:
@@ -29,8 +35,8 @@ namespace lettuce {
 
 class NavEkf {
 public:
-    static constexpr int N = 7;
-    enum Index { E = 0, Nn = 1, H = 2, WE = 3, WN = 4, BH = 5, BB = 6 };
+    static constexpr int N = 9;
+    enum Index { E = 0, Nn = 1, H = 2, WE = 3, WN = 4, BH = 5, BB = 6, GE = 7, GN = 8 };
 
     NavEkf(const SensorConfig& sensors, const Vec3& startPos);
 

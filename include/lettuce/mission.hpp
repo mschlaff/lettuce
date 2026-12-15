@@ -48,6 +48,12 @@ struct MissionSpec {
 
     AircraftParams aircraft;
     AutopilotGains autopilot;
+    // What the autopilot believes the aircraft's mass, thrust and drag are,
+    // for its feed-forward terms. Unset: it knows the true values. Monte
+    // Carlo runs disperse the true aircraft but keep this nominal, which
+    // tests robustness to model error.
+    bool hasAssumedModel = false;
+    double assumedMassKg = 12.0, assumedMaxThrustN = 60.0, assumedDragCoeff = 0.03;
     GuidanceConfig guidance;
     FailsafeConfig failsafe;
     SimConfig sim;   // includes sensors, environment (gusts) and faults

@@ -62,6 +62,7 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
         << ", \"minAltitude\": " << result.minAltitude << ", \"maxBankDeg\": " << result.maxBankDeg
         << ", \"maxEstError\": " << result.maxEstError << ", \"maxCrossTrack\": " << result.maxCrossTrack
         << ", \"rmsCrossTrack\": " << result.rmsCrossTrack
+        << ", \"navCoverage\": " << std::setprecision(4) << result.navCoverage() << std::setprecision(2)
         << "},\n";
 
     out << "  \"mission\": " << missionToJson(mission, 0) << ",\n";

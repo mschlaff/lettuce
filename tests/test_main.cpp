@@ -11,6 +11,7 @@
 #include "lettuce/ekf.hpp"
 #include "lettuce/json.hpp"
 #include "lettuce/mission.hpp"
+#include "lettuce/montecarlo.hpp"
 #include "lettuce/replay.hpp"
 #include "lettuce/sim.hpp"
 
@@ -537,6 +538,105 @@ TEST(mission_file_accepts_lat_lon_waypoints_with_an_origin) {
     CHECK(rejects("{\"origin\": {\"lat\": 95, \"lon\": 0}, \"waypoints\": [{}]}"));               // bad lat
     CHECK(rejects("{\"origin\": {\"lat\": 34.9, \"lon\": -117.8}, \"waypoints\": [{\"lat\": 34.9}]}"));
     CHECK(MissionSpec::demo().origin.set);
+}
+
+// ---------- Monte Carlo ----------
+
+TEST(monte_carlo_runs_are_reproducible_and_in_range) {
+    const MissionSpec base = MissionSpec::demo();
+    const Dispersions d;
+    McRunInfo a, b;
+    const MissionSpec m1 = disperse(base, d, 42, 17, &a);
+    const MissionSpec m2 = disperse(base, d, 42, 17, &b);
+    CHECK(missionToJson(m1) == missionToJson(m2));       // run 17 of seed 42 is always the same mission
+    CHECK(missionToJson(m1) != missionToJson(disperse(base, d, 42, 18)));
+    CHECK(missionToJson(m1) != missionToJson(disperse(base, d, 43, 17)));
+    // The dispersed mission is a valid mission file that parses back to itself.
+    CHECK(missionToJson(parseMission(missionToJson(m1))) == missionToJson(m1));
+
+    int faults = 0;
+    for (int i = 0; i < 400; ++i) {
+        McRunInfo in;
+        const MissionSpec m = disperse(base, d, 7, i, &in);
+        CHECK(in.windSpeed >= 0.0 && in.windSpeed <= d.maxWind);
+        CHECK(std::abs(in.headingBiasDeg) <= d.headingBiasDeg && std::abs(in.baroBias) <= d.baroBias);
+        CHECK(in.massFactor >= 0.9 - 1e-9 && in.massFactor <= 1.1 + 1e-9);
+        CHECK(m.hasAssumedModel && m.assumedMassKg == base.aircraft.massKg);  // autopilot keeps the nominal model
+        if (in.hasFault) {
+            ++faults;
+            CHECK(in.fault.start >= 20.0 && in.fault.start <= 200.0);
+        }
+    }
+    CHECK(faults > 90 && faults < 150);  // ~30% of 400
+}
+
+TEST(monte_carlo_report_does_not_depend_on_thread_count) {
+    McConfig cfg;
+    cfg.runs = 16;
+    cfg.seed = 3;
+    cfg.threads = 1;
+    const McReport one = runMonteCarlo(MissionSpec::demo(), cfg);
+    cfg.threads = 4;
+    const McReport four = runMonteCarlo(MissionSpec::demo(), cfg);
+    std::ostringstream a, b;
+    writeMcReport(a, one, MissionSpec::demo());
+    writeMcReport(b, four, MissionSpec::demo());
+    CHECK(a.str() == b.str());
+    CHECK(parseJson(a.str()).isObject());
+}
+
+TEST(monte_carlo_demo_passes_its_gates) {
+    McConfig cfg;
+    cfg.runs = 60;
+    const McReport rep = runMonteCarlo(MissionSpec::demo(), cfg);
+    CHECK(rep.passed);
+    CHECK(rep.cleanRuns + rep.faultedRuns == 60);
+    CHECK(rep.cleanCompletion == 1.0);
+    CHECK(rep.meanNavCoverage > 0.9);
+}
+
+TEST(monte_carlo_gates_catch_a_worse_design) {
+    // Pointing straight at waypoints instead of following the path should
+    // fail the path-following gate.
+    MissionSpec base = MissionSpec::demo();
+    base.guidance.pathFollowing = false;
+    McConfig cfg;
+    cfg.runs = 40;
+    cfg.dispersions.faultProbability = 0.0;
+    const McReport rep = runMonteCarlo(base, cfg);
+    CHECK(!rep.passed);
+    bool pathGateFailed = false;
+    for (const McGateResult& g : rep.gates) {
+        if (g.name.rfind("Off route", 0) == 0) pathGateFailed = !g.pass;
+    }
+    CHECK(pathGateFailed);
+}
+
+TEST(assumed_model_round_trips_and_matters) {
+    MissionSpec m = MissionSpec::demo();
+    m.hasAssumedModel = true;
+    m.assumedMassKg = 12.0;
+    m.aircraft.massKg = 14.0;
+    const MissionSpec back = parseMission(missionToJson(m));
+    CHECK(back.hasAssumedModel && back.assumedMassKg == 12.0 && back.aircraft.massKg == 14.0);
+
+    // A 14 kg aircraft whose autopilot believes it weighs 12 kg under-powers
+    // the climb, so airspeed sags more than when the autopilot knows.
+    auto climbDip = [](bool mismatch) {
+        AircraftParams heavy;
+        heavy.massKg = 14.0;
+        AircraftState s;
+        s.pos = {0, 0, 100};
+        SimConfig cfg;
+        cfg.sensors.enabled = false;
+        Simulation sim(Aircraft(heavy, s), Autopilot{}, Navigator{{{{0, 4000, 150}, 30.0}}}, cfg);
+        if (mismatch) sim.setAutopilotModel(AircraftParams{});
+        double worst = 0.0;
+        sim.setObserver([&](const Frame& f) { worst = std::max(worst, 30.0 - f.state.airspeed); });
+        sim.run();
+        return worst;
+    };
+    CHECK(climbDip(true) > climbDip(false) + 0.1);
 }
 
 // ---------- replay ----------

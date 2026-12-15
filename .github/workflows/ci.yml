@@ -10,8 +10,8 @@ jobs:
     strategy:
       matrix:
         config:
-          - { name: release, flags: "-DCMAKE_BUILD_TYPE=Release" }
-          - { name: sanitizers, flags: "-DCMAKE_BUILD_TYPE=Debug -DLETTUCE_SANITIZE=ON" }
+          - { name: release, flags: "-DCMAKE_BUILD_TYPE=Release", mcRuns: 500 }
+          - { name: sanitizers, flags: "-DCMAKE_BUILD_TYPE=Debug -DLETTUCE_SANITIZE=ON", mcRuns: 60 }
     name: ${{ matrix.config.name }}
     steps:
       - uses: actions/checkout@v4
@@ -29,3 +29,7 @@ jobs:
           python3 tools/build_viewer.py viewer.html calm.json wind.json gps.json
       - name: Check the browser engine matches the C++ engine
         run: tools/parity_suite.sh ./build/lettuce
+      - name: Monte Carlo gates
+        run: ./build/lettuce_mc --runs ${{ matrix.config.mcRuns }} --report mc.json
+      - name: Check the browser engine reproduces the Monte Carlo runs
+        run: node tools/mc_parity.js mc.json --runs 40

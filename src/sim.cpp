@@ -133,6 +133,14 @@ SimResult Simulation::run(std::ostream* csv) {
 
             const AircraftState& s = ac_.state();
             r.maxEstError = std::max(r.maxEstError, std::hypot(nav.pos.x - s.pos.x, nav.pos.y - s.pos.y));
+            if (sc.enabled) {
+                // Squared Mahalanobis distance of the error; 5.991 is the 95% point of chi-square, 2 dof.
+                const double ex = (nav.pos.x - s.pos.x) / nav.sigE, ey = (nav.pos.y - s.pos.y) / nav.sigN;
+                const double rho = nav.corrEN;
+                const double d2 = (ex * ex - 2.0 * rho * ex * ey + ey * ey) / (1.0 - rho * rho);
+                ++r.navChecks;
+                if (d2 <= 5.991) ++r.navInside;
+            }
             if (nav_.mode() == FlightMode::Mission) {
                 const double xte = guidance::distanceToRoute(nav_.home(), nav_.waypoints(), s.pos);
                 r.maxCrossTrack = std::max(r.maxCrossTrack, std::abs(xte));

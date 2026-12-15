@@ -9,9 +9,12 @@ namespace {
 // Process noise spectral densities (per second). Position and altitude get
 // a little extra for model mismatch; wind wanders; biases barely move.
 constexpr double kQPos = 0.02;       // m^2/s
-constexpr double kQWind = 0.04;      // (m/s)^2/s
+constexpr double kQWind = 0.04;     // (m/s)^2/s, mean wind; chosen by Monte Carlo (see README)
 constexpr double kQHeadingBias = 1e-7;  // rad^2/s
 constexpr double kQBaroBias = 0.01;  // m^2/s
+// Gust model the filter is designed for: typical strength and how long a gust lasts.
+constexpr double kGustSigma = 1.5;   // m/s
+constexpr double kGustTau = 3.0;     // s
 
 }  // namespace
 
@@ -34,6 +37,8 @@ NavEkf::NavEkf(const SensorConfig& s, const Vec3& startPos)
     P_[WN][WN] = 25.0;
     P_[BH][BH] = deg2rad(5.0) * deg2rad(5.0);
     P_[BB][BB] = 25.0;
+    P_[GE][GE] = kGustSigma * kGustSigma;
+    P_[GN][GN] = kGustSigma * kGustSigma;
 }
 
 void NavEkf::predict(double va, double psiMeasured, double gamma, double dt) {
@@ -42,9 +47,12 @@ void NavEkf::predict(double va, double psiMeasured, double gamma, double dt) {
     const double sinPsi = std::sin(psi);
     const double cosPsi = std::cos(psi);
 
-    x_[E] += (c * sinPsi + x_[WE]) * dt;
-    x_[Nn] += (c * cosPsi + x_[WN]) * dt;
+    const double decay = std::exp(-dt / kGustTau);
+    x_[E] += (c * sinPsi + x_[WE] + x_[GE]) * dt;
+    x_[Nn] += (c * cosPsi + x_[WN] + x_[GN]) * dt;
     x_[H] += va * std::sin(gamma) * dt;
+    x_[GE] *= decay;
+    x_[GN] *= decay;
 
     // F = I + A dt, with A the Jacobian of the continuous model.
     double F[N][N] = {};
@@ -53,6 +61,10 @@ void NavEkf::predict(double va, double psiMeasured, double gamma, double dt) {
     F[E][BH] = -c * cosPsi * dt;   // d/db sin(psiM - b) = -cos(psi)
     F[Nn][WN] = dt;
     F[Nn][BH] = c * sinPsi * dt;   // d/db cos(psiM - b) = +sin(psi)
+    F[E][GE] = dt;
+    F[Nn][GN] = dt;
+    F[GE][GE] = decay;
+    F[GN][GN] = decay;
 
     // P = F P F^T + Q
     double FP[N][N];
@@ -82,6 +94,10 @@ void NavEkf::predict(double va, double psiMeasured, double gamma, double dt) {
     P_[WN][WN] += kQWind * dt;
     P_[BH][BH] += kQHeadingBias * dt;
     P_[BB][BB] += kQBaroBias * dt;
+    // Discrete Gauss-Markov: keeps the gust variance at kGustSigma^2 in steady state.
+    const double gustQ = kGustSigma * kGustSigma * (1.0 - decay * decay);
+    P_[GE][GE] += gustQ;
+    P_[GN][GN] += gustQ;
 }
 
 void NavEkf::fuse(const double* h, double innovation, double r) {
@@ -144,28 +160,31 @@ NavState NavEkf::update(const SensorReadings& r, double dt) {
         double hv[N] = {};
         double psi = r.heading - x_[BH];
         hv[WE] = 1.0;
+        hv[GE] = 1.0;
         hv[BH] = -c * std::cos(psi);
-        fuse(hv, r.gpsVelE - (c * std::sin(psi) + x_[WE]), rVel);
+        fuse(hv, r.gpsVelE - (c * std::sin(psi) + x_[WE] + x_[GE]), rVel);
 
         psi = r.heading - x_[BH];
         hv[WE] = 0.0;
+        hv[GE] = 0.0;
         hv[WN] = 1.0;
+        hv[GN] = 1.0;
         hv[BH] = c * std::sin(psi);
-        fuse(hv, r.gpsVelN - (c * std::cos(psi) + x_[WN]), rVel);
+        fuse(hv, r.gpsVelN - (c * std::cos(psi) + x_[WN] + x_[GN]), rVel);
     }
 
     NavState n;
     n.pos = {x_[E], x_[Nn], x_[H]};
     const double psi = wrapPi(r.heading - x_[BH]);
     const double c = r.airspeed * std::cos(r.gamma);
-    n.velE = c * std::sin(psi) + x_[WE];
-    n.velN = c * std::cos(psi) + x_[WN];
+    n.velE = c * std::sin(psi) + x_[WE] + x_[GE];
+    n.velN = c * std::cos(psi) + x_[WN] + x_[GN];
     n.heading = psi;
     n.airspeed = r.airspeed;
     n.gamma = r.gamma;
     n.bank = r.bank;
-    n.windE = x_[WE];
-    n.windN = x_[WN];
+    n.windE = x_[WE] + x_[GE];   // current wind: mean plus gust
+    n.windN = x_[WN] + x_[GN];
     n.sigE = std::sqrt(P_[E][E]);
     n.sigN = std::sqrt(P_[Nn][Nn]);
     n.corrEN = P_[E][Nn] / (n.sigE * n.sigN);

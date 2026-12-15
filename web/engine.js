@@ -178,7 +178,17 @@
       altitude: gains(sec(ap, "altitude"), d.autopilot.altitude),
       airspeed: gains(sec(ap, "airspeed"), d.autopilot.airspeed),
       throttleFeedForward: bool(ap, "throttleFeedForward", true),
+      assumedModel: null,
     };
+    if (ap.assumedModel !== undefined && ap.assumedModel !== null) {
+      const am = sec(ap, "assumedModel");
+      m.autopilot.assumedModel = {
+        massKg: num(am, "massKg", m.aircraft.massKg), maxThrustN: num(am, "maxThrustN", m.aircraft.maxThrustN),
+        dragCoeff: num(am, "dragCoeff", m.aircraft.dragCoeff),
+      };
+      const a = m.autopilot.assumedModel;
+      req(a.massKg > 0 && a.maxThrustN > 0 && a.dragCoeff > 0, "assumedModel values must be positive");
+    }
 
     const sim = sec(input, "sim");
     const integrator = str(sim, "integrator", "RK4");
@@ -416,9 +426,10 @@
 
   // ---------------------------------------------------------------- EKF
 
-  // Mirrors lettuce::NavEkf. x = [e, n, h, windE, windN, headingBias, baroBias].
-  const N = 7, iE = 0, iN = 1, iH = 2, iWE = 3, iWN = 4, iBH = 5, iBB = 6;
+  // Mirrors lettuce::NavEkf. x = [e, n, h, windE, windN, headingBias, baroBias, gustE, gustN].
+  const N = 9, iE = 0, iN = 1, iH = 2, iWE = 3, iWN = 4, iBH = 5, iBB = 6, iGE = 7, iGN = 8;
   const Q_POS = 0.02, Q_WIND = 0.04, Q_HEADING_BIAS = 1e-7, Q_BARO_BIAS = 0.01;
+  const GUST_SIGMA = 1.5, GUST_TAU = 3.0;
 
   class NavEkf {
     constructor(s, start) {
@@ -438,6 +449,8 @@
       P[iWE][iWE] = 25.0; P[iWN][iWN] = 25.0;
       P[iBH][iBH] = deg2rad(5.0) * deg2rad(5.0);
       P[iBB][iBB] = 25.0;
+      P[iGE][iGE] = GUST_SIGMA * GUST_SIGMA;
+      P[iGN][iGN] = GUST_SIGMA * GUST_SIGMA;
     }
 
     predict(va, psiMeasured, gamma, dt) {
@@ -446,9 +459,12 @@
       const c = va * Math.cos(gamma);
       const sinPsi = Math.sin(psi);
       const cosPsi = Math.cos(psi);
-      x[iE] += (c * sinPsi + x[iWE]) * dt;
-      x[iN] += (c * cosPsi + x[iWN]) * dt;
+      const decay = Math.exp(-dt / GUST_TAU);
+      x[iE] += (c * sinPsi + x[iWE] + x[iGE]) * dt;
+      x[iN] += (c * cosPsi + x[iWN] + x[iGN]) * dt;
       x[iH] += va * Math.sin(gamma) * dt;
+      x[iGE] *= decay;
+      x[iGN] *= decay;
 
       const F = Array.from({ length: N }, () => new Array(N).fill(0.0));
       for (let i = 0; i < N; ++i) F[i][i] = 1.0;
@@ -456,6 +472,10 @@
       F[iE][iBH] = -c * cosPsi * dt;
       F[iN][iWN] = dt;
       F[iN][iBH] = c * sinPsi * dt;
+      F[iE][iGE] = dt;
+      F[iN][iGN] = dt;
+      F[iGE][iGE] = decay;
+      F[iGN][iGN] = decay;
 
       const FP = Array.from({ length: N }, () => new Array(N).fill(0.0));
       for (let i = 0; i < N; ++i) {
@@ -483,6 +503,9 @@
       P[iWN][iWN] += Q_WIND * dt;
       P[iBH][iBH] += Q_HEADING_BIAS * dt;
       P[iBB][iBB] += Q_BARO_BIAS * dt;
+      const gustQ = GUST_SIGMA * GUST_SIGMA * (1.0 - decay * decay);
+      P[iGE][iGE] += gustQ;
+      P[iGN][iGN] += gustQ;
     }
 
     fuse(h, innovation, r) {
@@ -536,13 +559,16 @@
         const hv = new Array(N).fill(0.0);
         let psi = r.heading - x[iBH];
         hv[iWE] = 1.0;
+        hv[iGE] = 1.0;
         hv[iBH] = -c * Math.cos(psi);
-        this.fuse(hv, r.gpsVelE - (c * Math.sin(psi) + x[iWE]), rVel);
+        this.fuse(hv, r.gpsVelE - (c * Math.sin(psi) + x[iWE] + x[iGE]), rVel);
         psi = r.heading - x[iBH];
         hv[iWE] = 0.0;
+        hv[iGE] = 0.0;
         hv[iWN] = 1.0;
+        hv[iGN] = 1.0;
         hv[iBH] = c * Math.sin(psi);
-        this.fuse(hv, r.gpsVelN - (c * Math.cos(psi) + x[iWN]), rVel);
+        this.fuse(hv, r.gpsVelN - (c * Math.cos(psi) + x[iWN] + x[iGN]), rVel);
       }
 
       const psi = wrapPi(r.heading - x[iBH]);
@@ -550,9 +576,9 @@
       const sigE = Math.sqrt(P[iE][iE]), sigN = Math.sqrt(P[iN][iN]);
       return {
         x: x[iE], y: x[iN], z: x[iH],
-        velE: c * Math.sin(psi) + x[iWE], velN: c * Math.cos(psi) + x[iWN],
+        velE: c * Math.sin(psi) + x[iWE] + x[iGE], velN: c * Math.cos(psi) + x[iWN] + x[iGN],
         heading: psi, airspeed: r.airspeed, gamma: r.gamma, bank: r.bank,
-        windE: x[iWE], windN: x[iWN], sigE, sigN, corrEN: P[iE][iN] / (sigE * sigN),
+        windE: x[iWE] + x[iGE], windN: x[iWN] + x[iGN], sigE, sigN, corrEN: P[iE][iN] / (sigE * sigN),
       };
     }
   }
@@ -735,13 +761,15 @@
     const useFF = m.autopilot.throttleFeedForward;
     const maxGamma = P.maxGammaRad;
     const GLIDE_SPEED_GAIN = 0.03;
+    // What the autopilot believes about the aircraft (the truth unless an assumed model is given).
+    const A = m.autopilot.assumedModel ? Object.assign({}, P, m.autopilot.assumedModel) : P;
     const trimThrottle = (airspeed, gamma) => {
-      const v = Math.max(airspeed, P.minAirspeed);
-      return clamp((P.dragCoeff * v * v + P.massKg * GRAVITY * Math.sin(gamma)) / P.maxThrustN, 0.0, 1.0);
+      const v = Math.max(airspeed, A.minAirspeed);
+      return clamp((A.dragCoeff * v * v + A.massKg * GRAVITY * Math.sin(gamma)) / A.maxThrustN, 0.0, 1.0);
     };
     const glideAngle = (airspeed) => {
-      const v = Math.max(airspeed, P.minAirspeed);
-      return Math.asin(clamp(-P.dragCoeff * v * v / (P.massKg * GRAVITY), -1.0, 1.0));
+      const v = Math.max(airspeed, A.minAirspeed);
+      return Math.asin(clamp(-A.dragCoeff * v * v / (A.massKg * GRAVITY), -1.0, 1.0));
     };
     function autopilot(nav, t, dt) {
       const u = {};
@@ -823,7 +851,7 @@
     let wind = baseWind;
     let u = { throttle: 0.5, bankCmd: 0.0, gammaCmd: 0.0 };
     let f = null;
-    let xteSumSq = 0.0, xteCount = 0;
+    let xteSumSq = 0.0, xteCount = 0, navChecks = 0, navInside = 0;
 
     for (let i = 0; i < maxSteps; ++i) {
       const t = i * dt;
@@ -868,6 +896,12 @@
         f.inputs = u;
 
         result.maxEstError = Math.max(result.maxEstError, Math.hypot(est.x - s.x, est.y - s.y));
+        if (sc.enabled) {
+          const ex = (est.x - s.x) / est.sigE, ey = (est.y - s.y) / est.sigN, rho = est.corrEN;
+          const d2 = (ex * ex - 2.0 * rho * ex * ey + ey * ey) / (1.0 - rho * rho);
+          ++navChecks;
+          if (d2 <= 5.991) ++navInside;
+        }
         if (nav.mode === MODE.Mission) {
           const xte = distanceToRoute(home, wps, s);
           result.maxCrossTrack = Math.max(result.maxCrossTrack, Math.abs(xte));
@@ -923,6 +957,7 @@
         time: r2(result.time), waypointsReached: result.waypointsReached,
         minAltitude: r2(result.minAltitude), maxBankDeg: r2(result.maxBankDeg),
         maxEstError: r2(result.maxEstError), maxCrossTrack: r2(result.maxCrossTrack), rmsCrossTrack: r2(result.rmsCrossTrack),
+        navCoverage: navChecks ? Math.round((navInside / navChecks) * 10000) / 10000 : 1,
       },
       mission: m,
       waypoints: m.waypoints.map((w) => ({ e: w.e, n: w.n, alt: w.alt, speed: w.speed })),
@@ -933,7 +968,119 @@
     };
   }
 
-  const api = { simulate, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
+  // ---------------------------------------------------------------- Monte Carlo
+
+  // Mirrors lettuce::disperse / runMonteCarlo (src/montecarlo.cpp): same
+  // per-run generator, same draw order, same rounding, same gates.
+  const DEFAULT_DISPERSIONS = Object.freeze({
+    maxWind: 10, maxGust: 2, headingBiasDeg: 5, baroBias: 8,
+    massSpread: 0.1, dragSpread: 0.15, thrustSpread: 0.1, faultProbability: 0.3,
+  });
+  const DEFAULT_GATES = Object.freeze({
+    minCleanCompletion: 0.99, minFaultedSafe: 0.99, maxRmsCrossTrackP95: 30,
+    maxNavErrorP95: 8, minNavCoverage: 0.85, maxNavCoverage: 0.995,
+  });
+  const roundTo = (x, scale) => Math.floor(x * scale + 0.5) / scale;
+
+  function disperse(baseInput, dIn, seed, index) {
+    const base = normalizeMission(baseInput);
+    const d = Object.assign({}, DEFAULT_DISPERSIONS, dIn || {});
+    const r = new Rng((seed ^ Math.imul(index, 0x9E3779B1 | 0)) | 0);
+    const u = (lo, hi) => lo + (hi - lo) * r.uniform();
+    const info = { index };
+    const maxWind = Math.min(d.maxWind, 0.8 * base.start.speed);
+    info.windSpeed = roundTo(u(0.0, maxWind), 100.0);
+    info.windFromDeg = roundTo(u(0.0, 360.0), 10.0);
+    info.gustSigma = roundTo(u(0.0, d.maxGust), 100.0);
+    info.sensorSeed = r.nextU32();
+    info.headingBiasDeg = roundTo(u(-d.headingBiasDeg, d.headingBiasDeg), 100.0);
+    info.baroBias = roundTo(u(-d.baroBias, d.baroBias), 100.0);
+    info.massFactor = roundTo(u(1.0 - d.massSpread, 1.0 + d.massSpread), 1000.0);
+    info.dragFactor = roundTo(u(1.0 - d.dragSpread, 1.0 + d.dragSpread), 1000.0);
+    info.thrustFactor = roundTo(u(1.0 - d.thrustSpread, 1.0 + d.thrustSpread), 1000.0);
+    const faultRoll = r.uniform(), typeRoll = r.uniform(), startRoll = r.uniform(), durRoll = r.uniform(), durValue = r.uniform();
+    info.fault = null;
+    if (faultRoll < d.faultProbability) {
+      let t = 0.0, pe = base.start.e, pn = base.start.n;
+      for (const w of base.waypoints) { t += Math.hypot(w.e - pe, w.n - pn) / Math.max(w.speed, 1.0); pe = w.e; pn = w.n; }
+      const latest = Math.max(30.0, 0.8 * t);
+      const start = roundTo(20.0 + (latest - 20.0) * startRoll, 10.0);
+      if (typeRoll < 1.0 / 3.0) info.fault = { type: "gpsLoss", start, duration: durRoll < 0.25 ? 0.0 : roundTo(5.0 + 40.0 * durValue, 10.0) };
+      else if (typeRoll < 2.0 / 3.0) info.fault = { type: "linkLoss", start, duration: durRoll < 0.3 ? 0.0 : roundTo(2.0 + 23.0 * durValue, 10.0) };
+      else info.fault = { type: "engineOut", start, duration: 0.0 };
+    }
+    const m = clone(base);
+    m.name = `${base.name} #${index}`;
+    m.wind = { speed: info.windSpeed, fromDeg: info.windFromDeg };
+    m.environment.gustSigma = info.gustSigma;
+    m.sensors.seed = info.sensorSeed;
+    m.sensors.headingBiasDeg = info.headingBiasDeg;
+    m.sensors.baroBias = info.baroBias;
+    m.autopilot.assumedModel = { massKg: base.aircraft.massKg, maxThrustN: base.aircraft.maxThrustN, dragCoeff: base.aircraft.dragCoeff };
+    m.aircraft.massKg = roundTo(base.aircraft.massKg * info.massFactor, 1000.0);
+    m.aircraft.dragCoeff = roundTo(base.aircraft.dragCoeff * info.dragFactor, 100000.0);
+    m.aircraft.maxThrustN = roundTo(base.aircraft.maxThrustN * info.thrustFactor, 1000.0);
+    if (info.fault) m.faults.push(info.fault);
+    return { mission: m, info };
+  }
+
+  // Flies one Monte Carlo run and returns a report row (same fields as the C++ report).
+  const MC_FIELDS = ["run", "windSpeed", "windFromDeg", "gustSigma", "headingBiasDeg", "baroBias",
+    "massFactor", "dragFactor", "thrustFactor", "fault", "faultStart", "faultDuration",
+    "outcome", "time", "rmsCrossTrack", "maxCrossTrack", "maxEstError", "navCoverage", "waypointsReached"];
+  function mcRun(base, d, seed, index) {
+    const { mission, info } = disperse(base, d, seed, index);
+    const res = simulate(mission, { replayRateHz: 0.2 }).result;  // frames aren't needed here
+    const outcome = res.outcome === "forcedLanding" && /^Glided home/.test(res.outcomeText) ? "glidedHome" : res.outcome;
+    const f = info.fault;
+    return [index, info.windSpeed, info.windFromDeg, info.gustSigma, info.headingBiasDeg, info.baroBias,
+      info.massFactor, info.dragFactor, info.thrustFactor, f ? f.type : null, f ? f.start : 0, f ? f.duration : 0,
+      outcome, res.time, res.rmsCrossTrack, res.maxCrossTrack, res.maxEstError, res.navCoverage, res.waypointsReached];
+  }
+
+  // Aggregates rows into the same summary and gates as the C++ report.
+  function summarizeMonteCarlo(rows, sensorsEnabled, gatesIn) {
+    const g = Object.assign({}, DEFAULT_GATES, gatesIn || {});
+    const F = Object.fromEntries(MC_FIELDS.map((k, i) => [k, i]));
+    const stats = (v) => {
+      if (!v.length) return { p50: 0, p95: 0, max: 0 };
+      v = v.slice().sort((a, b) => a - b);
+      const rank = (q) => { const i = Math.ceil(q * v.length); return v[Math.min(v.length - 1, i === 0 ? 0 : i - 1)]; };
+      return { p50: rank(0.5), p95: rank(0.95), max: v[v.length - 1] };
+    };
+    let clean = 0, faulted = 0, cleanDone = 0, faultedSafe = 0, cov = 0, minCov = 1;
+    const rms = [], maxX = [], nav = [], times = [], outcomes = {};
+    for (const r of rows) {
+      const o = r[F.outcome], safe = o !== "crashed" && o !== "timeLimit";
+      outcomes[o] = (outcomes[o] || 0) + 1;
+      if (r[F.fault]) { faulted++; if (safe) faultedSafe++; }
+      else {
+        clean++; if (o === "complete") cleanDone++;
+        rms.push(r[F.rmsCrossTrack]); maxX.push(r[F.maxCrossTrack]); nav.push(r[F.maxEstError]); times.push(r[F.time]);
+      }
+      cov += r[F.navCoverage]; minCov = Math.min(minCov, r[F.navCoverage]);
+    }
+    const s = {
+      cleanRuns: clean, faultedRuns: faulted,
+      cleanCompletion: clean ? cleanDone / clean : 1, faultedSafe: faulted ? faultedSafe / faulted : 1,
+      meanNavCoverage: rows.length ? cov / rows.length : 1, minNavCoverage: minCov,
+      rmsCrossTrack: stats(rms), maxCrossTrack: stats(maxX), navError: stats(nav), flightTime: stats(times), outcomes,
+    };
+    const pct = (x, dp = 0) => `${(x * 100).toFixed(dp)}`;
+    const gates = [
+      { name: "Clean runs complete the mission", value: s.cleanCompletion, limit: `>= ${pct(g.minCleanCompletion)}%`, pass: s.cleanCompletion >= g.minCleanCompletion },
+      { name: "Runs with a fault end safely", value: s.faultedSafe, limit: `>= ${pct(g.minFaultedSafe)}%`, pass: s.faultedSafe >= g.minFaultedSafe },
+      { name: "Off route, RMS (95th percentile)", value: s.rmsCrossTrack.p95, limit: `<= ${g.maxRmsCrossTrackP95.toFixed(0)} m`, pass: s.rmsCrossTrack.p95 <= g.maxRmsCrossTrackP95 },
+    ];
+    if (sensorsEnabled) {
+      gates.push({ name: "Worst position error (95th percentile)", value: s.navError.p95, limit: `<= ${g.maxNavErrorP95.toFixed(0)} m`, pass: s.navError.p95 <= g.maxNavErrorP95 });
+      gates.push({ name: "Time inside the EKF's 95% bound", value: s.meanNavCoverage, limit: `${pct(g.minNavCoverage)}-${pct(g.maxNavCoverage, 1)}%`,
+        pass: s.meanNavCoverage >= g.minNavCoverage && s.meanNavCoverage <= g.maxNavCoverage });
+    }
+    return { summary: s, gates, passed: gates.every((x) => x.pass) };
+  }
+
+  const api = { simulate, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Lettuce = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -22,8 +22,11 @@ add_library(lettuce_core
   src/mission.cpp
   src/sensors.cpp
   src/ekf.cpp
+  src/montecarlo.cpp
 )
 target_include_directories(lettuce_core PUBLIC include)
+find_package(Threads REQUIRED)
+target_link_libraries(lettuce_core PUBLIC Threads::Threads)
 target_compile_options(lettuce_core PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
 
 if(LETTUCE_SANITIZE)
@@ -36,6 +39,10 @@ endif()
 add_executable(lettuce src/main.cpp)
 target_link_libraries(lettuce PRIVATE lettuce_core)
 target_compile_options(lettuce PRIVATE -Wall -Wextra)
+
+add_executable(lettuce_mc src/mc_main.cpp)
+target_link_libraries(lettuce_mc PRIVATE lettuce_core)
+target_compile_options(lettuce_mc PRIVATE -Wall -Wextra)
 
 enable_testing()
 add_executable(lettuce_tests tests/test_main.cpp)

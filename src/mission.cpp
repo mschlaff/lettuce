@@ -126,6 +126,15 @@ MissionSpec parseMission(const std::string& text) {
     readGains(section(ap, "altitude"), m.autopilot.altitude);
     readGains(section(ap, "airspeed"), m.autopilot.airspeed);
     m.autopilot.throttleFeedForward = ap.boolean("throttleFeedForward", true);
+    if (const JsonValue* am = ap.get("assumedModel"); am && am->type != JsonValue::Type::Null) {
+        require(am->isObject(), "\"assumedModel\" must be an object");
+        m.hasAssumedModel = true;
+        m.assumedMassKg = am->number("massKg", p.massKg);
+        m.assumedMaxThrustN = am->number("maxThrustN", p.maxThrustN);
+        m.assumedDragCoeff = am->number("dragCoeff", p.dragCoeff);
+        require(m.assumedMassKg > 0.0 && m.assumedMaxThrustN > 0.0 && m.assumedDragCoeff > 0.0,
+                "assumedModel values must be positive");
+    }
 
     const JsonValue& sim = section(root, "sim");
     const std::string integ = sim.string("integrator", "RK4");
@@ -271,7 +280,12 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     gains(m.autopilot.altitude);
     o << ", \"airspeed\": ";
     gains(m.autopilot.airspeed);
-    o << ", \"throttleFeedForward\": " << (m.autopilot.throttleFeedForward ? "true" : "false") << "},\n"
+    o << ", \"throttleFeedForward\": " << (m.autopilot.throttleFeedForward ? "true" : "false");
+    if (m.hasAssumedModel) {
+        o << ", \"assumedModel\": {\"massKg\": " << m.assumedMassKg << ", \"maxThrustN\": " << m.assumedMaxThrustN
+          << ", \"dragCoeff\": " << m.assumedDragCoeff << "}";
+    }
+    o << "},\n"
       << i1 << "\"sim\": {\"integrator\": \"" << (m.sim.integrator == Integrator::RK4 ? "RK4" : "Euler")
       << "\", \"physicsHz\": " << 1.0 / m.sim.physicsDt << ", \"controlDivider\": " << m.sim.controlDivider
       << ", \"maxTime\": " << m.sim.maxTime << ", \"acceptanceRadius\": " << m.guidance.acceptanceRadius << "},\n";
@@ -328,7 +342,15 @@ Simulation buildSimulation(const MissionSpec& m) {
 
     GuidanceConfig guidance = m.guidance;
     guidance.maxBankRad = m.aircraft.maxBankRad;
-    return Simulation(aircraft, Autopilot{g}, Navigator{m.waypoints, guidance, m.failsafe}, m.sim);
+    Simulation sim(aircraft, Autopilot{g}, Navigator{m.waypoints, guidance, m.failsafe}, m.sim);
+    if (m.hasAssumedModel) {
+        AircraftParams assumed = m.aircraft;
+        assumed.massKg = m.assumedMassKg;
+        assumed.maxThrustN = m.assumedMaxThrustN;
+        assumed.dragCoeff = m.assumedDragCoeff;
+        sim.setAutopilotModel(assumed);
+    }
+    return sim;
 }
 
 }  // namespace lettuce
