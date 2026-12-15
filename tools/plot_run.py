@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Plot a uav_sim CSV log: ground track, altitude, airspeed and bank.
+"""Plot a lettuce CSV log: ground track, altitude, airspeed and bank.
 
 Usage:
-    ./build/uav_sim --csv run.csv
+    ./build/lettuce --csv run.csv
     python3 tools/plot_run.py run.csv            # opens a window
     python3 tools/plot_run.py run.csv out.png    # saves an image
 """
@@ -10,6 +10,7 @@ import csv
 import sys
 
 import matplotlib
+matplotlib.rcParams["axes.prop_cycle"] = matplotlib.cycler(color=["#3f8f2c", "#d98a1c"])  # Lettuce green, target amber
 
 if len(sys.argv) > 2:
     matplotlib.use("Agg")
@@ -31,7 +32,7 @@ def main():
 
     t = cols["t"]
     fig, ax = plt.subplots(2, 2, figsize=(11, 8))
-    fig.suptitle("uav-sil-sim: survey box mission")
+    fig.suptitle("Lettuce: survey box mission")
 
     track = ax[0][0]
     track.plot(cols["east"], cols["north"], lw=2, label="flight path")

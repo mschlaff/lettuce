@@ -1,7 +1,7 @@
 // Fly a mission and print a summary. Without --mission, flies the built-in
 // survey box demo.
 //
-// Usage: uav_sim [--mission m.json] [--csv out.csv] [--replay out.json]
+// Usage: lettuce [--mission m.json] [--csv out.csv] [--replay out.json]
 //                [--euler] [--wind EAST NORTH] [--dump-mission]
 
 #include <cmath>
@@ -13,10 +13,10 @@
 #include <sstream>
 #include <string>
 
-#include "uavsim/mission.hpp"
-#include "uavsim/replay.hpp"
+#include "lettuce/mission.hpp"
+#include "lettuce/replay.hpp"
 
-using namespace uavsim;
+using namespace lettuce;
 
 namespace {
 

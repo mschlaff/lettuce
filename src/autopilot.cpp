@@ -1,9 +1,9 @@
-#include "uavsim/autopilot.hpp"
+#include "lettuce/autopilot.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-namespace uavsim {
+namespace lettuce {
 
 double Autopilot::trimThrottle(const AircraftParams& p, double airspeed, double gamma) {
     const double v = std::max(airspeed, p.minAirspeed);
@@ -37,4 +37,4 @@ void Autopilot::reset() {
     airspeedPid_.reset();
 }
 
-}  // namespace uavsim
+}  // namespace lettuce

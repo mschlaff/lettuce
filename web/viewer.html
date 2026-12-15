@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sortie console · uav-sil-sim</title>
+<title>Lettuce · Sortie console</title>
 <meta name="claude:search" content="A dark tactical map console for a simulated fixed-wing drone. You plan missions by clicking waypoints on a map and setting wind, aircraft limits, autopilot gains and simulation settings, run them in the browser, then replay the flight with live telemetry, an event log and a scrubbable timeline. It resembles a ground-control station or command-and-control display and can compare runs side by side.">
 <meta name="color-scheme" content="dark">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -11,17 +11,17 @@
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {
-    --ground: #0e1b22;      /* map and page */
-    --panel: #132630;       /* side rails */
-    --panel-2: #183041;     /* raised controls */
-    --rule: #24414e;        /* hairlines and grid */
-    --friendly: #76c7f2;    /* our aircraft and its track */
+    --ground: #0f1a13;      /* map and page */
+    --panel: #14231a;       /* side rails */
+    --panel-2: #1b2f22;     /* raised controls */
+    --rule: #2b4433;        /* hairlines and grid */
+    --friendly: #8fd46b;    /* our aircraft and its track */
     --ghost: #c59df0;       /* comparison run */
     --plan: #d9d3c2;        /* planned route and waypoints */
     --caution: #f0a93b;     /* targets, limits, active waypoint, wind */
-    --text: #cfdde3;
-    --dim: #7d97a3;
-    --ok: #7fd1a6;
+    --text: #d3e3d5;
+    --dim: #839c89;
+    --ok: #c3e88f;
     --bad: #f08a7a;
     --cond: "Barlow Semi Condensed", "Arial Narrow", system-ui, sans-serif;
     --body: "Barlow", system-ui, sans-serif;
@@ -72,7 +72,7 @@
   }
   .btn:hover { border-color: var(--dim); }
   .btn[aria-pressed="true"] { border-color: var(--friendly); color: var(--friendly); }
-  .btn.primary { background: var(--friendly); border-color: var(--friendly); color: #08161d; font-weight: 600; }
+  .btn.primary { background: var(--friendly); border-color: var(--friendly); color: #0c1a0d; font-weight: 600; }
   .btn.primary:hover { filter: brightness(1.08); }
   .btn.small { padding: 3px 8px; font-size: 14px; }
   .btn.icon { padding: 3px 7px; min-width: 28px; }
@@ -85,7 +85,7 @@
   .section h2 { margin: 0 0 10px; font: 600 14px/1 var(--cond); color: var(--dim); letter-spacing: .03em; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .hint { margin: 0 0 10px; font-size: 13px; color: var(--dim); }
 
-  .track { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--friendly); border-radius: 4px; background: rgba(118,199,242,.07); }
+  .track { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--friendly); border-radius: 4px; background: rgba(143,212,107,.07); }
   .track[hidden], [hidden] { display: none !important; }
   .track.ghost { border-color: var(--ghost); background: rgba(197,157,240,.07); margin-top: 8px; }
   .track b { font: 600 16px/1.1 var(--cond); display: block; }
@@ -165,7 +165,7 @@
   /* footer: timeline (replay) / run bar (plan) */
   .foot { grid-area: foot; border-top: 1px solid var(--rule); background: var(--panel); padding: 10px 16px 12px; }
   .transport { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
-  .play { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--friendly); background: rgba(118,199,242,.12); color: var(--friendly); cursor: pointer; display: grid; place-items: center; flex: none; }
+  .play { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--friendly); background: rgba(143,212,107,.12); color: var(--friendly); cursor: pointer; display: grid; place-items: center; flex: none; }
   .clock { font: 600 20px var(--cond); min-width: 150px; white-space: nowrap; }
   .clock span { color: var(--dim); font-weight: 500; }
   .seg { display: flex; border: 1px solid var(--rule); border-radius: 4px; overflow: hidden; }
@@ -190,7 +190,7 @@
   .empty[hidden] { display: none; }
   .empty h1 { margin: 0; font: 600 24px var(--cond); }
   .empty p { margin: 0; color: var(--dim); max-width: 46ch; }
-  .drop { position: fixed; inset: 0; display: none; place-content: center; z-index: 10; background: rgba(14,27,34,.88); border: 2px dashed var(--friendly); font: 600 22px var(--cond); color: var(--friendly); }
+  .drop { position: fixed; inset: 0; display: none; place-content: center; z-index: 10; background: rgba(15,26,19,.88); border: 2px dashed var(--friendly); font: 600 22px var(--cond); color: var(--friendly); }
   body.dragging .drop { display: grid; }
   .toast { position: fixed; left: 50%; bottom: 150px; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--caution); padding: 10px 14px; border-radius: 4px; max-width: 90vw; z-index: 11; display: none; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -217,7 +217,7 @@
 <body data-mode="replay">
 <div class="app">
   <header>
-    <div class="brand">Sortie console <span>uav-sil-sim</span></div>
+    <div class="brand">Lettuce <span>Sortie console</span></div>
     <div class="modes" role="group" aria-label="Mode">
       <button type="button" id="modeReplay" aria-pressed="true">Replay</button>
       <button type="button" id="modePlan" aria-pressed="false">Plan mission</button>
@@ -239,7 +239,7 @@
       <div class="section">
         <h2>Tracks</h2>
         <div class="track">
-          <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true"><path d="M0,-9 L7,7 L0,3 L-7,7 Z" fill="#76c7f2"/></svg>
+          <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true"><path d="M0,-9 L7,7 L0,3 L-7,7 Z" fill="#8fd46b"/></svg>
           <div><b>UAV-1</b><small id="trackSub">Fixed-wing, friendly</small></div>
         </div>
         <div class="track ghost" id="ghostCard" hidden>
@@ -301,7 +301,7 @@
     </div>
     <div class="empty replay-only" id="empty" hidden>
       <h1>No replay loaded</h1>
-      <p>Plan a mission and run it, or open a replay file made with <code>uav_sim --replay run.json</code>.</p>
+      <p>Plan a mission and run it, or open a replay file made with <code>lettuce --replay run.json</code>.</p>
       <div><button class="btn" id="emptyPlan" type="button">Plan a mission</button></div>
     </div>
   </main>
@@ -373,7 +373,7 @@
       </div>
       <div class="section">
         <h2>Mission file</h2>
-        <p class="hint">The same file runs in the C++ simulator: <code>uav_sim --mission mission.json</code></p>
+        <p class="hint">The same file runs in the C++ simulator: <code>lettuce --mission mission.json</code></p>
         <div class="row-btns">
           <button class="btn small" type="button" id="copyMission">Copy mission JSON</button>
           <button class="btn small" type="button" id="downloadMission">Download</button>
@@ -422,8 +422,8 @@
   "use strict";
 
   const C = {
-    ground: "#0e1b22", rule: "#24414e", ruleSoft: "rgba(36,65,78,.55)",
-    friendly: "#76c7f2", ghost: "#c59df0", plan: "#d9d3c2", caution: "#f0a93b", text: "#cfdde3", dim: "#7d97a3",
+    ground: "#0f1a13", rule: "#2b4433", ruleSoft: "rgba(43,68,51,.55)",
+    friendly: "#8fd46b", ghost: "#c59df0", plan: "#d9d3c2", caution: "#f0a93b", text: "#d3e3d5", dim: "#839c89",
   };
   const FONT = (w, s) => `${w} ${s}px 'Barlow Semi Condensed', sans-serif`;
   const SPEEDS = [1, 2, 5, 10, 20];
@@ -434,7 +434,7 @@
   ];
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const $ = (id) => document.getElementById(id);
-  const Sim = window.UavSim;
+  const Sim = window.Lettuce;
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   // ================================================================ state
@@ -475,7 +475,7 @@
   function normalize(data) {
     if (!data) return [];
     const list = Array.isArray(data.runs) ? data.runs : [data];
-    return list.filter((r) => r && r.format && String(r.format).startsWith("uav-sil-sim/replay"));
+    return list.filter((r) => r && r.format && /^(lettuce|uav-sil-sim)\/replay@/.test(String(r.format)));
   }
 
   function setRuns(list, keepIndex = 0) {
@@ -516,13 +516,13 @@
     reader.onload = () => {
       let data;
       try { data = JSON.parse(reader.result); } catch { toast(`${file.name} isn't valid JSON.`); return; }
-      if (data && typeof data.format === "string" && data.format.startsWith("uav-sil-sim/mission")) {
+      if (data && typeof data.format === "string" && /^(lettuce|uav-sil-sim)\/mission@/.test(data.format)) {
         try { loadPlan(Sim.normalizeMission(data)); setMode("plan"); toast(`Loaded mission ${data.name || file.name}.`); }
         catch (e) { toast(`${file.name}: ${e.message}`); }
         return;
       }
       const list = normalize(data);
-      if (!list.length) { toast(`${file.name} isn't a uav-sil-sim replay or mission. Make one with ./build/uav_sim --replay run.json`); return; }
+      if (!list.length) { toast(`${file.name} isn't a Lettuce replay or mission. Make one with ./build/lettuce --replay run.json`); return; }
       list.forEach((r) => { if (!r.name) r.name = file.name; });
       const start = runs.length;
       setRuns(runs.concat(list), start);
@@ -787,7 +787,7 @@
     // Keep clear of the north/wind markers (top-left) and the scale bar (bottom-left).
     const minY = bx < 150 || bx + bw > mw - 230 ? 72 : 4, maxY = bx < 260 ? mh - 74 : mh - 40;
     const by = Math.max(minY, Math.min(maxY, below ? y + 10 : y - 46));
-    ctx.fillStyle = "rgba(14,27,34,.85)"; ctx.fillRect(bx, by, bw, 36);
+    ctx.fillStyle = "rgba(15,26,19,.85)"; ctx.fillRect(bx, by, bw, 36);
     ctx.fillStyle = active || sel ? C.caution : (passed ? C.dim : C.plan);
     ctx.fillText(l1, bx + 6, by + 15);
     ctx.font = FONT(500, 12); ctx.fillText(l2, bx + 6, by + 30);
@@ -809,7 +809,7 @@
     const tw = Math.max(ctx.measureText(label).width, ctx.measureText(lines).width) + 14;
     const tx = sx + 18 + tw > mw - 4 ? sx - 18 - tw : sx + 18;
     const ty = sy + 14 + 38 > mh - 4 ? sy - 14 - 38 : sy + 14;
-    ctx.fillStyle = "rgba(19,38,48,.92)"; ctx.strokeStyle = color; ctx.lineWidth = 1;
+    ctx.fillStyle = "rgba(20,35,26,.92)"; ctx.strokeStyle = color; ctx.lineWidth = 1;
     ctx.fillRect(tx, ty, tw, 38); ctx.strokeRect(tx + .5, ty + .5, tw - 1, 37);
     ctx.fillStyle = color; ctx.fillText(label, tx + 7, ty + 15);
     ctx.fillStyle = C.text; ctx.font = FONT(500, 13); ctx.fillText(lines, tx + 7, ty + 31);
@@ -869,7 +869,7 @@
       gs = sample(ghost, GF, Math.min(t, duration(ghost)));
       drawTrack(ctx, ghost, GF, gs, C.ghost, "197,157,240", false);
     }
-    drawTrack(ctx, run, F, s, C.friendly, "118,199,242", true);
+    drawTrack(ctx, run, F, s, C.friendly, "143,212,107", true);
     if (gs) drawAircraft(ctx, gs, C.ghost, "", "");
     drawAircraft(ctx, s, C.friendly, "UAV-1", `${s.alt.toFixed(0)} m  ${s.speed.toFixed(0)} m/s`);
     drawOverlays(ctx, step, run.config.wind);
@@ -993,7 +993,7 @@
       const y = Math.round(Y(a)) + .5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke();
       ctx.fillText(`${+a.toFixed(1)} ${ch.unit}`, 4, y - 3);
     }
-    ctx.fillStyle = "rgba(118,199,242,.07)"; ctx.fillRect(0, top, X(t), bottom - top);
+    ctx.fillStyle = "rgba(143,212,107,.07)"; ctx.fillRect(0, top, X(t), bottom - top);
 
     ctx.strokeStyle = C.caution; ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]);
     if (ch.target) {
@@ -1011,7 +1011,7 @@
       ctx.stroke();
     }
     const idx = frameIndex(run, F, t);
-    ctx.lineWidth = 2; ctx.strokeStyle = "rgba(118,199,242,.35)"; ctx.beginPath();
+    ctx.lineWidth = 2; ctx.strokeStyle = "rgba(143,212,107,.35)"; ctx.beginPath();
     fr.forEach((f, i) => { const x = X(f[F.t]), y = Y(f[F[ch.key]]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
     ctx.stroke();
     ctx.strokeStyle = C.friendly; ctx.beginPath();
@@ -1330,7 +1330,7 @@
   // Mission file: copy, download, import
   const missionJson = () => JSON.stringify(plan, null, 2);
   $("copyMission").addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(missionJson()); toast("Mission JSON copied. Save it as mission.json and run uav_sim --mission mission.json"); }
+    try { await navigator.clipboard.writeText(missionJson()); toast("Mission JSON copied. Save it as mission.json and run lettuce --mission mission.json"); }
     catch { toast("Copy isn't available here. Use Download instead."); }
   });
   $("downloadMission").addEventListener("click", () => {

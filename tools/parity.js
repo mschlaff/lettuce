@@ -3,7 +3,7 @@
 // way as the C++ simulator.
 //
 // Usage:
-//   ./build/uav_sim --mission m.json --replay cpp.json
+//   ./build/lettuce --mission m.json --replay cpp.json
 //   node tools/parity.js m.json cpp.json
 //
 // Exits non-zero if positions differ by more than 0.5 m at any recorded

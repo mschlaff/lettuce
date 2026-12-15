@@ -2,8 +2,8 @@
 """Bundle the console, the browser engine and replay files into one page.
 
 Usage:
-    ./build/uav_sim --replay calm.json
-    ./build/uav_sim --wind 6 -3 --replay wind.json
+    ./build/lettuce --replay calm.json
+    ./build/lettuce --wind 6 -3 --replay wind.json
     python3 tools/build_viewer.py docs/index.html calm.json wind.json
 
 The output is a single self-contained HTML file: open it directly in a
@@ -31,8 +31,8 @@ def main():
     for path in sys.argv[2:]:
         with open(path) as f:
             data = json.load(f)
-        if not str(data.get("format", "")).startswith("uav-sil-sim/replay"):
-            sys.exit(f"{path} is not a uav-sil-sim replay")
+        if not str(data.get("format", "")).startswith(("lettuce/replay", "uav-sil-sim/replay")):
+            sys.exit(f"{path} is not a Lettuce replay")
         runs.append(data)
 
     html = TEMPLATE.read_text()

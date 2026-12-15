@@ -1,9 +1,9 @@
-#include "uavsim/json.hpp"
+#include "lettuce/json.hpp"
 
 #include <cctype>
 #include <cstdlib>
 
-namespace uavsim {
+namespace lettuce {
 
 namespace {
 
@@ -178,4 +178,4 @@ bool JsonValue::boolean(const std::string& key, bool fallback) const {
 
 JsonValue parseJson(const std::string& text) { return Parser(text).parseDocument(); }
 
-}  // namespace uavsim
+}  // namespace lettuce

@@ -11,7 +11,7 @@ jobs:
       matrix:
         config:
           - { name: release, flags: "-DCMAKE_BUILD_TYPE=Release" }
-          - { name: sanitizers, flags: "-DCMAKE_BUILD_TYPE=Debug -DUAVSIM_SANITIZE=ON" }
+          - { name: sanitizers, flags: "-DCMAKE_BUILD_TYPE=Debug -DLETTUCE_SANITIZE=ON" }
     name: ${{ matrix.config.name }}
     steps:
       - uses: actions/checkout@v4
@@ -23,16 +23,16 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Fly demo mission and record replays
         run: |
-          ./build/uav_sim --replay calm.json
-          ./build/uav_sim --wind 6 -3 --replay wind.json
+          ./build/lettuce --replay calm.json
+          ./build/lettuce --wind 6 -3 --replay wind.json
           python3 tools/build_viewer.py viewer.html calm.json wind.json
       - name: Check the browser engine matches the C++ engine
         run: |
-          ./build/uav_sim --dump-mission > m_calm.json
-          ./build/uav_sim --wind 6 -3 --dump-mission > m_wind.json
-          ./build/uav_sim --wind -4 7 --euler --dump-mission > m_euler.json
+          ./build/lettuce --dump-mission > m_calm.json
+          ./build/lettuce --wind 6 -3 --dump-mission > m_wind.json
+          ./build/lettuce --wind -4 7 --euler --dump-mission > m_euler.json
           sed 's/"throttleFeedForward": true/"throttleFeedForward": false/' m_calm.json > m_noff.json
           for m in calm wind euler noff; do
-            ./build/uav_sim --mission m_$m.json --replay r_$m.json
+            ./build/lettuce --mission m_$m.json --replay r_$m.json
             node tools/parity.js m_$m.json r_$m.json
           done

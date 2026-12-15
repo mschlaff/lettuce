@@ -8,12 +8,12 @@
 
 #include <sstream>
 
-#include "uavsim/json.hpp"
-#include "uavsim/mission.hpp"
-#include "uavsim/replay.hpp"
-#include "uavsim/sim.hpp"
+#include "lettuce/json.hpp"
+#include "lettuce/mission.hpp"
+#include "lettuce/replay.hpp"
+#include "lettuce/sim.hpp"
 
-using namespace uavsim;
+using namespace lettuce;
 
 namespace {
 
@@ -275,9 +275,9 @@ TEST(replay_records_events_and_downsamples) {
     spec.waypoints = wps;
     std::ostringstream json;
     rec.write(json, spec, r);
-    CHECK(json.str().find("\"format\": \"uav-sil-sim/replay@1\"") != std::string::npos);
+    CHECK(json.str().find("\"format\": \"lettuce/replay@1\"") != std::string::npos);
     CHECK(json.str().find("Mission complete") != std::string::npos);
-    CHECK(json.str().find("uav-sil-sim/mission@1") != std::string::npos);
+    CHECK(json.str().find("lettuce/mission@1") != std::string::npos);
     CHECK(parseJson(json.str()).isObject());  // the whole replay is valid JSON
 }
 

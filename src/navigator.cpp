@@ -1,8 +1,8 @@
-#include "uavsim/navigator.hpp"
+#include "lettuce/navigator.hpp"
 
 #include <cmath>
 
-namespace uavsim {
+namespace lettuce {
 
 AutopilotTargets Navigator::update(const AircraftState& s) {
     // Advance past any waypoints we're already within range of.
@@ -26,4 +26,4 @@ AutopilotTargets Navigator::update(const AircraftState& s) {
     return t;
 }
 
-}  // namespace uavsim
+}  // namespace lettuce

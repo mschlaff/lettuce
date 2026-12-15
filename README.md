@@ -1,8 +1,8 @@
-# uav-sil-sim
+# Lettuce
 
 A **software-in-the-loop (SIL) simulator for a small fixed-wing UAV**, written in modern C++17 with no external dependencies.
 
-**[▶ Live demo: watch a simulated mission in your browser](https://mschlaff.github.io/uav-sil-sim/)**
+**[▶ Live demo: watch a simulated mission in your browser](https://mschlaff.github.io/lettuce/)**
 
 It flies a simulated aircraft through a waypoint mission using a cascaded PID autopilot, with the physics and the flight software running at separate rates, the same way real flight code does. The goal is a clean, testable foundation for experimenting with guidance, control, sensor modeling and multi-vehicle coordination.
 
@@ -12,7 +12,7 @@ It flies a simulated aircraft through a waypoint mission using a cascaded PID au
 
 ## Browser console: plan, fly and replay
 
-**[Open the live demo](https://mschlaff.github.io/uav-sil-sim/)** to try it with a calm and a crosswind run, or plan your own mission.
+**[Open the live demo](https://mschlaff.github.io/lettuce/)** to try it with a calm and a crosswind run, or plan your own mission.
 
 **Plan mission.** Click the map to drop waypoints, drag them (and the launch point) to move them, and set each leg's altitude and airspeed. You can also set the wind speed and direction, aircraft limits (bank, climb angle, stall guard, mass, thrust, response times), the autopilot PID gains, and the simulation settings (RK4 or Euler, physics rate, control rate, waypoint radius, time limit). Start from a preset: survey box, racetrack loiter, figure eight, long transit with altitude steps, or tight turns in strong wind. **Run simulation** flies the mission right in the page and opens the replay. **Reset everything** (click twice to confirm) clears your runs and comparisons and puts the planner back to the default mission.
 
@@ -25,12 +25,12 @@ It flies a simulated aircraft through a waypoint mission using a cascaded PID au
 The browser runs `web/engine.js`, a line-for-line port of the C++ flight code. `tools/parity.js` checks that both produce the same flight (CI runs it on every push), and the planner's **Copy mission JSON** gives a file the C++ simulator flies identically:
 
 ```bash
-./build/uav_sim --mission mission.json --replay run.json
+./build/lettuce --mission mission.json --replay run.json
 ```
 
 ```bash
-./build/uav_sim --replay calm.json
-./build/uav_sim --wind 6 -3 --replay wind.json
+./build/lettuce --replay calm.json
+./build/lettuce --wind 6 -3 --replay wind.json
 python3 tools/build_viewer.py docs/index.html calm.json wind.json
 open docs/index.html          # or double-click it; no server needed
 ```
@@ -60,27 +60,27 @@ Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
 ```bash
 cmake -S . -B build
 cmake --build build -j
-./build/uavsim_tests               # run the tests
-./build/uav_sim --csv run.csv      # fly the demo mission and log telemetry
+./build/lettuce_tests               # run the tests
+./build/lettuce --csv run.csv      # fly the demo mission and log telemetry
 python3 tools/plot_run.py run.csv  # plot it (needs matplotlib)
 ```
 
 Options:
 
 ```bash
-./build/uav_sim --wind 6 -3        # 6 m/s East, 3 m/s South wind
-./build/uav_sim --euler            # use Euler integration instead of RK4
-./build/uav_sim --mission m.json   # fly a mission file (waypoints, wind, aircraft, gains, rates)
-./build/uav_sim --dump-mission     # print the demo mission as a starting point
+./build/lettuce --wind 6 -3        # 6 m/s East, 3 m/s South wind
+./build/lettuce --euler            # use Euler integration instead of RK4
+./build/lettuce --mission m.json   # fly a mission file (waypoints, wind, aircraft, gains, rates)
+./build/lettuce --dump-mission     # print the demo mission as a starting point
 ```
 
-Mission files use the `uav-sil-sim/mission@1` JSON format. Every field is optional except the waypoints, and bad values are rejected with a clear message (for example `maxBankDeg must be 0-80`). Wind is given as a speed and the compass direction it blows from, like a weather report.
+Mission files use the `lettuce/mission@1` JSON format. Every field is optional except the waypoints, and bad values are rejected with a clear message (for example `maxBankDeg must be 0-80`). Wind is given as a speed and the compass direction it blows from, like a weather report.
 
 Sanitizer build:
 
 ```bash
-cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DUAVSIM_SANITIZE=ON
-cmake --build build-asan -j && ./build-asan/uavsim_tests
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DLETTUCE_SANITIZE=ON
+cmake --build build-asan -j && ./build-asan/lettuce_tests
 ```
 
 ## Architecture
@@ -95,15 +95,15 @@ cmake --build build-asan -j && ./build-asan/uavsim_tests
 
 | File | Responsibility |
 | --- | --- |
-| `include/uavsim/math.hpp` | `Vec3`, `Quat`, angle wrapping, units |
-| `include/uavsim/pid.hpp`, `src/pid.cpp` | PID with anti-windup |
-| `include/uavsim/aircraft.hpp`, `src/aircraft.cpp` | Dynamics model, integrators, attitude |
-| `include/uavsim/autopilot.hpp`, `src/autopilot.cpp` | Heading, altitude and airspeed loops |
-| `include/uavsim/navigator.hpp`, `src/navigator.cpp` | Waypoint sequencing |
-| `include/uavsim/sim.hpp`, `src/sim.cpp` | Fixed-timestep, multi-rate simulation loop, logging, frame observer |
-| `include/uavsim/replay.hpp`, `src/replay.cpp` | JSON replay recorder |
-| `include/uavsim/mission.hpp`, `src/mission.cpp` | Mission files: parse, validate, build a simulation |
-| `include/uavsim/json.hpp`, `src/json.cpp` | Small dependency-free JSON parser |
+| `include/lettuce/math.hpp` | `Vec3`, `Quat`, angle wrapping, units |
+| `include/lettuce/pid.hpp`, `src/pid.cpp` | PID with anti-windup |
+| `include/lettuce/aircraft.hpp`, `src/aircraft.cpp` | Dynamics model, integrators, attitude |
+| `include/lettuce/autopilot.hpp`, `src/autopilot.cpp` | Heading, altitude and airspeed loops |
+| `include/lettuce/navigator.hpp`, `src/navigator.cpp` | Waypoint sequencing |
+| `include/lettuce/sim.hpp`, `src/sim.cpp` | Fixed-timestep, multi-rate simulation loop, logging, frame observer |
+| `include/lettuce/replay.hpp`, `src/replay.cpp` | JSON replay recorder |
+| `include/lettuce/mission.hpp`, `src/mission.cpp` | Mission files: parse, validate, build a simulation |
+| `include/lettuce/json.hpp`, `src/json.cpp` | Small dependency-free JSON parser |
 | `web/viewer.html` | Browser console: mission planner and replay (vanilla JS + canvas, no build step) |
 | `web/engine.js` | JavaScript port of the flight code, so missions run in the browser |
 | `tools/build_viewer.py` | Bundles the engine and replays into one self-contained page |

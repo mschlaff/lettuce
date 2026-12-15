@@ -7,10 +7,10 @@
 #include <string>
 #include <vector>
 
-#include "uavsim/mission.hpp"
-#include "uavsim/sim.hpp"
+#include "lettuce/mission.hpp"
+#include "lettuce/sim.hpp"
 
-namespace uavsim {
+namespace lettuce {
 
 struct ReplayEvent {
     double time = 0.0;
@@ -41,4 +41,4 @@ private:
     std::vector<ReplayEvent> events_;
 };
 
-}  // namespace uavsim
+}  // namespace lettuce

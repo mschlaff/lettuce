@@ -11,9 +11,9 @@
 //   gamma' = (gamma_cmd - gamma) / tauGamma
 //   pos'   = V * [cos(g) sin(psi), cos(g) cos(psi), sin(g)] + wind
 
-#include "uavsim/math.hpp"
+#include "lettuce/math.hpp"
 
-namespace uavsim {
+namespace lettuce {
 
 struct AircraftParams {
     double massKg = 12.0;          // roughly a small tube-launched UAV
@@ -76,4 +76,4 @@ private:
     AircraftState state_;
 };
 
-}  // namespace uavsim
+}  // namespace lettuce

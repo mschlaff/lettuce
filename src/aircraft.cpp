@@ -1,9 +1,9 @@
-#include "uavsim/aircraft.hpp"
+#include "lettuce/aircraft.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-namespace uavsim {
+namespace lettuce {
 
 namespace {
 
@@ -76,4 +76,4 @@ Quat Aircraft::attitude() const {
     return (yaw * pitch * roll).normalized();
 }
 
-}  // namespace uavsim
+}  // namespace lettuce

@@ -1,11 +1,11 @@
-// JavaScript port of the uav-sil-sim engine, used by the browser mission
+// JavaScript port of the Lettuce flight engine, used by the browser mission
 // planner. It mirrors the C++ code operation for operation (model, RK4/Euler,
 // PID, autopilot, navigator, simulation loop and replay recorder), and
 // tools/parity.js checks in CI that both produce the same flight for the
 // same mission file. The C++ simulator remains the source of truth: change
 // it first, then mirror the change here.
 //
-// Works in the browser (window.UavSim) and in Node (module.exports).
+// Works in the browser (window.Lettuce) and in Node (module.exports).
 
 (function (root) {
   "use strict";
@@ -26,7 +26,7 @@
   // ---------------------------------------------------------------- mission
 
   const DEFAULT_MISSION = Object.freeze({
-    format: "uav-sil-sim/mission@1",
+    format: "lettuce/mission@1",
     name: "Survey box",
     start: { e: 0, n: 0, alt: 100, headingDeg: 0, speed: 30 },
     wind: { speed: 0, fromDeg: 0 },
@@ -55,8 +55,8 @@
   // C++ parseMission. Throws Error on invalid input.
   function normalizeMission(input) {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("mission must be a JSON object");
-    const fmt = input.format === undefined ? "uav-sil-sim/mission@1" : input.format;
-    if (typeof fmt !== "string" || !fmt.startsWith("uav-sil-sim/mission@")) throw new Error("not a uav-sil-sim mission file");
+    const fmt = input.format === undefined ? "lettuce/mission@1" : input.format;
+    if (typeof fmt !== "string" || !(fmt.startsWith("lettuce/mission@") || fmt.startsWith("uav-sil-sim/mission@"))) throw new Error("not a Lettuce mission file");
 
     const d = DEFAULT_MISSION;
     const sec = (key) => {
@@ -88,7 +88,7 @@
     };
 
     const m = {
-      format: "uav-sil-sim/mission@1",
+      format: "lettuce/mission@1",
       name: typeof input.name === "string" ? input.name : "Custom mission",
       start: {
         e: num(start, "e", 0), n: num(start, "n", 0), alt: num(start, "alt", 100),
@@ -228,7 +228,7 @@
   // ---------------------------------------------------------------- simulate
 
   // Runs a mission and returns a replay object in the same format as
-  // `uav_sim --replay` (uav-sil-sim/replay@1).
+  // `lettuce --replay` (lettuce/replay@1).
   function simulate(missionInput, opts = {}) {
     const m = normalizeMission(missionInput);
     const rateHz = opts.replayRateHz || 10;
@@ -323,7 +323,7 @@
     if (result.complete) events.push({ t: r2(result.time), kind: "complete", text: "Mission complete" });
 
     return {
-      format: "uav-sil-sim/replay@1",
+      format: "lettuce/replay@1",
       name: m.name,
       engine: "browser",
       config: {
@@ -344,5 +344,5 @@
 
   const api = { simulate, normalizeMission, windVector, wrapPi, DEFAULT_MISSION, clone };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  else root.UavSim = api;
+  else root.Lettuce = api;
 })(typeof window !== "undefined" ? window : globalThis);

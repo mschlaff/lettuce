@@ -1,9 +1,9 @@
-#include "uavsim/replay.hpp"
+#include "lettuce/replay.hpp"
 
 #include <iomanip>
 #include <sstream>
 
-namespace uavsim {
+namespace lettuce {
 
 namespace {
 
@@ -57,7 +57,7 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
 
     out << std::fixed;
     out << "{\n";
-    out << "  \"format\": \"uav-sil-sim/replay@1\",\n";
+    out << "  \"format\": \"lettuce/replay@1\",\n";
     out << "  \"name\": \"" << jsonEscape(name) << "\",\n";
     out << std::setprecision(4);
     out << "  \"config\": {\"physicsHz\": " << 1.0 / cfg.physicsDt
@@ -105,4 +105,4 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
     out << "  ]\n}\n";
 }
 
-}  // namespace uavsim
+}  // namespace lettuce

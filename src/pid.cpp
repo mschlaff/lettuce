@@ -1,8 +1,8 @@
-#include "uavsim/pid.hpp"
+#include "lettuce/pid.hpp"
 
-#include "uavsim/math.hpp"
+#include "lettuce/math.hpp"
 
-namespace uavsim {
+namespace lettuce {
 
 double Pid::update(double error, double measurement, double dt, double feedForward) {
     const double p = g_.kp * error;
@@ -35,4 +35,4 @@ void Pid::reset() {
     hasPrev_ = false;
 }
 
-}  // namespace uavsim
+}  // namespace lettuce

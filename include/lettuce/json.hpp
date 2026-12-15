@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace uavsim {
+namespace lettuce {
 
 class JsonValue {
 public:
@@ -37,4 +37,4 @@ public:
 
 JsonValue parseJson(const std::string& text);
 
-}  // namespace uavsim
+}  // namespace lettuce

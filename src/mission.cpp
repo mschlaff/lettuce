@@ -1,13 +1,13 @@
-#include "uavsim/mission.hpp"
+#include "lettuce/mission.hpp"
 
 #include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
-#include "uavsim/json.hpp"
+#include "lettuce/json.hpp"
 
-namespace uavsim {
+namespace lettuce {
 
 Vec3 MissionSpec::windVector() const {
     // Wind FROM 270 (West) blows toward the East: +x.
@@ -56,8 +56,10 @@ void require(bool ok, const std::string& msg) {
 MissionSpec parseMission(const std::string& text) {
     const JsonValue root = parseJson(text);
     require(root.isObject(), "mission must be a JSON object");
-    const std::string format = root.string("format", "uav-sil-sim/mission@1");
-    require(format.rfind("uav-sil-sim/mission@", 0) == 0, "not a uav-sil-sim mission file");
+    const std::string format = root.string("format", "lettuce/mission@1");
+    // "uav-sil-sim/" is the project's former name; keep reading those files.
+    require(format.rfind("lettuce/mission@", 0) == 0 || format.rfind("uav-sil-sim/mission@", 0) == 0,
+            "not a Lettuce mission file");
 
     MissionSpec m;
     m.name = root.string("name", "Custom mission");
@@ -135,7 +137,7 @@ std::string missionToJson(const MissionSpec& m, int indent) {
         name += c;
     }
     o << "{\n"
-      << i1 << "\"format\": \"uav-sil-sim/mission@1\",\n"
+      << i1 << "\"format\": \"lettuce/mission@1\",\n"
       << i1 << "\"name\": \"" << name << "\",\n"
       << i1 << "\"start\": {\"e\": " << m.startPos.x << ", \"n\": " << m.startPos.y
       << ", \"alt\": " << m.startPos.z << ", \"headingDeg\": " << m.startHeadingDeg
@@ -187,4 +189,4 @@ Simulation buildSimulation(const MissionSpec& m) {
     return Simulation(aircraft, Autopilot{g}, Navigator{m.waypoints, m.acceptanceRadius}, m.sim);
 }
 
-}  // namespace uavsim
+}  // namespace lettuce

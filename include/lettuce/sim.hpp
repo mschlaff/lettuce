@@ -6,11 +6,11 @@
 #include <functional>
 #include <ostream>
 
-#include "uavsim/aircraft.hpp"
-#include "uavsim/autopilot.hpp"
-#include "uavsim/navigator.hpp"
+#include "lettuce/aircraft.hpp"
+#include "lettuce/autopilot.hpp"
+#include "lettuce/navigator.hpp"
 
-namespace uavsim {
+namespace lettuce {
 
 struct SimConfig {
     double physicsDt = 0.01;     // 100 Hz physics
@@ -64,4 +64,4 @@ private:
     SimConfig cfg_;
 };
 
-}  // namespace uavsim
+}  // namespace lettuce

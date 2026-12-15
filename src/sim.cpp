@@ -1,9 +1,9 @@
-#include "uavsim/sim.hpp"
+#include "lettuce/sim.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-namespace uavsim {
+namespace lettuce {
 
 SimResult Simulation::run(std::ostream* csv) {
     if (csv) {
@@ -55,4 +55,4 @@ SimResult Simulation::run(std::ostream* csv) {
     return r;
 }
 
-}  // namespace uavsim
+}  // namespace lettuce

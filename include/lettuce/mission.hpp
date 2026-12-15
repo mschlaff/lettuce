@@ -1,18 +1,18 @@
 #pragma once
 // A mission file fully describes one simulation run: start state, wind,
 // aircraft limits, autopilot gains, simulation settings and waypoints.
-// The same format is used by the C++ simulator (uav_sim --mission) and by
+// The same format is used by the C++ simulator (lettuce --mission) and by
 // the browser mission planner, which keeps the two in sync.
 //
-// Format "uav-sil-sim/mission@1". Angles are in degrees and rates in Hz in
+// Format "lettuce/mission@1". Angles are in degrees and rates in Hz in
 // the file; they are converted to radians and timesteps internally.
 
 #include <string>
 #include <vector>
 
-#include "uavsim/sim.hpp"
+#include "lettuce/sim.hpp"
 
-namespace uavsim {
+namespace lettuce {
 
 struct MissionSpec {
     std::string name = "Survey box";
@@ -49,4 +49,4 @@ std::string missionToJson(const MissionSpec& m, int indent = 2);
 // aircraft limits so the two can't disagree.
 Simulation buildSimulation(const MissionSpec& m);
 
-}  // namespace uavsim
+}  // namespace lettuce

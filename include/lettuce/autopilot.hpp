@@ -2,10 +2,10 @@
 // Cascaded autopilot: heading -> bank, altitude -> flight path angle,
 // airspeed -> throttle. Runs at its own rate, independent of physics.
 
-#include "uavsim/aircraft.hpp"
-#include "uavsim/pid.hpp"
+#include "lettuce/aircraft.hpp"
+#include "lettuce/pid.hpp"
 
-namespace uavsim {
+namespace lettuce {
 
 struct AutopilotTargets {
     double heading = 0.0;    // rad
@@ -50,4 +50,4 @@ private:
     bool hasModel_ = false;
 };
 
-}  // namespace uavsim
+}  // namespace lettuce

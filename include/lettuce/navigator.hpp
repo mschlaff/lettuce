@@ -5,10 +5,10 @@
 #include <utility>
 #include <vector>
 
-#include "uavsim/autopilot.hpp"
-#include "uavsim/math.hpp"
+#include "lettuce/autopilot.hpp"
+#include "lettuce/math.hpp"
 
-namespace uavsim {
+namespace lettuce {
 
 struct Waypoint {
     Vec3 pos;                 // ENU, z = altitude
@@ -36,4 +36,4 @@ private:
     AutopilotTargets last_{};
 };
 
-}  // namespace uavsim
+}  // namespace lettuce

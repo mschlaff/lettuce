@@ -4,7 +4,7 @@
 
 #include <limits>
 
-namespace uavsim {
+namespace lettuce {
 
 struct PidGains {
     double kp = 0.0;
@@ -34,4 +34,4 @@ private:
     bool hasPrev_ = false;
 };
 
-}  // namespace uavsim
+}  // namespace lettuce

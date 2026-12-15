@@ -5,7 +5,7 @@
 
 #include <cmath>
 
-namespace uavsim {
+namespace lettuce {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kGravity = 9.80665;  // m/s^2
@@ -80,4 +80,4 @@ struct Quat {
     }
 };
 
-}  // namespace uavsim
+}  // namespace lettuce
