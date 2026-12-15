@@ -86,16 +86,12 @@
   .section h2 { margin: 0 0 10px; font: 600 14px/1 var(--cond); color: var(--dim); letter-spacing: .03em; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .hint { margin: 0 0 10px; font-size: 13px; color: var(--dim); }
 
-  .track { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--friendly); border-radius: 4px; background: rgba(143,212,107,.07); }
-  .track[hidden], [hidden] { display: none !important; }
-  .track.ghost { border-color: var(--ghost); background: rgba(197,157,240,.07); margin-top: 8px; }
-  .track b { font: 600 16px/1.1 var(--cond); display: block; }
-  .track small { color: var(--dim); }
+  [hidden] { display: none !important; }
 
   .wps { list-style: none; margin: 0; padding: 0; }
-  .wps li { display: grid; grid-template-columns: 40px 1fr; align-items: baseline; column-gap: 6px; padding: 7px 0; border-bottom: 1px dashed var(--rule); font-size: 14px; }
+  .wps li { display: grid; grid-template-columns: 40px 1fr; align-items: baseline; column-gap: 6px; padding: 5px 0; border-bottom: 1px dashed var(--rule); font-size: 14px; }
   .wps li:last-child { border-bottom: 0; }
-  .wps .id { font: 600 15px var(--cond); color: var(--plan); grid-row: span 2; }
+  .wps .id { font: 600 15px var(--cond); color: var(--plan); }
   .wps .meta { font-family: var(--cond); }
   .wps .meta + .meta { color: var(--dim); font-size: 13px; }
   .wps li.done .id, .wps li.done .meta { color: var(--dim); text-decoration: line-through; text-decoration-color: var(--rule); }
@@ -109,8 +105,6 @@
   .events button.past.k-failsafe { color: var(--caution); }
   .events button.past.k-recovered, .events button.past.k-clear { color: var(--ok); }
   .events button.past.k-end, .events button.past.k-complete { color: var(--text); font-weight: 600; }
-  .legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--dim); }
-  .legend .sw { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--est); background: rgba(111,211,227,.18); flex: none; }
 
   .statusbar { display: flex; flex-wrap: wrap; gap: 5px; margin: -2px 0 14px; }
   .mode-badge { font: 600 14px/1 var(--cond); padding: 5px 9px; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--friendly); color: var(--friendly); }
@@ -161,6 +155,27 @@
   details { margin-top: 10px; }
   details summary { cursor: pointer; font: 600 14px var(--cond); color: var(--dim); padding: 4px 0; }
   details[open] summary { margin-bottom: 8px; }
+  /* Collapsible rail sections: the summary line shows the current setting. */
+  details.section { margin-top: 0; }
+  details.section > summary { list-style: none; display: flex; align-items: baseline; gap: 8px; padding: 0; margin: 0; }
+  details.section > summary::-webkit-details-marker { display: none; }
+  details.section > summary::before { content: "▸"; color: var(--dim); font-size: 12px; transition: transform .15s; }
+  details.section[open] > summary::before { transform: rotate(90deg); }
+  details.section > summary h2 { margin: 0; }
+  details.section > summary .sum { margin-left: auto; font: 500 14px var(--cond); color: var(--text); text-align: right; }
+  details.section[open] > summary { margin-bottom: 12px; }
+  details.section[open] > summary .sum { display: none; }
+  .key { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 7px; font-size: 14px; }
+  .key li { display: flex; align-items: center; gap: 10px; }
+  .key li[hidden] { display: none; }
+  .key .sw { width: 22px; flex: none; height: 0; border-top: 3px solid var(--friendly); }
+  .key .sw.est { border-top: 2px dashed var(--est); }
+  .key .sw.plan { border-top: 2px dashed var(--plan); }
+  .key .sw.ghost { border-top-color: var(--ghost); }
+  .key .sw.pin { width: 10px; height: 10px; border: 0; border-radius: 50%; background: var(--caution); margin: 0 6px; }
+  .kv dd small { display: block; color: var(--dim); font-size: 13px; }
+  .help { margin-left: auto; color: var(--dim); text-decoration: none; }
+  .help:hover { color: var(--text); }
   .wind-row { display: grid; grid-template-columns: 76px 1fr; gap: 12px; align-items: center; }
   .dial { width: 76px; height: 76px; touch-action: none; cursor: pointer; }
   input[type="range"] { width: 100%; accent-color: var(--caution); }
@@ -1166,6 +1181,7 @@
     </div>
     <div class="run plan-only"><span class="hint" style="margin:0">Click the map to add waypoints, drag to move them, then run the simulation.</span></div>
     <button class="btn replay-only" id="openBtn" type="button">Open replay file</button>
+    <a class="btn help" href="https://github.com/mschlaff/lettuce#reading-the-console" target="_blank" rel="noopener">How to read this</a>
     <input id="fileInput" type="file" accept=".json,application/json" hidden>
     <input id="missionFile" type="file" accept=".json,application/json" hidden>
   </header>
@@ -1174,17 +1190,15 @@
   <aside class="rail left" aria-label="Mission">
     <div class="replay-only">
       <div class="section">
-        <h2>Tracks</h2>
-        <div class="track">
-          <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true"><path d="M0,-9 L7,7 L0,3 L-7,7 Z" fill="#8fd46b"/></svg>
-          <div><b>UAV-1</b><small id="trackSub">Fixed-wing, friendly</small></div>
-        </div>
-        <div class="legend" id="estLegend"><span class="sw"></span>Flight software's estimate, with 95% uncertainty</div>
-        <div class="track ghost" id="ghostCard" hidden>
-          <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true"><path d="M0,-9 L7,7 L0,3 L-7,7 Z" fill="#c59df0"/></svg>
-          <div><b>Compare</b><small id="ghostName"></small></div>
-        </div>
-        <div class="fields" style="margin-top:10px">
+        <h2>Map key</h2>
+        <ul class="key">
+          <li><span class="sw"></span>Where the aircraft actually flew</li>
+          <li id="keyEst"><span class="sw est"></span>Where it thinks it is (ring: 95% sure)</li>
+          <li><span class="sw plan"></span>Planned route</li>
+          <li id="keyGhost" hidden><span class="sw ghost"></span><span id="ghostName"></span></li>
+          <li><span class="sw pin"></span>Failsafe or end of flight</li>
+        </ul>
+        <div class="fields">
           <label class="wide">Compare with another run
             <select id="ghostSelect"><option value="">None</option></select>
           </label>
@@ -1220,11 +1234,11 @@
           <button class="btn small" type="button" id="clearBtn">Clear all</button>
         </div>
       </div>
-      <div class="section">
-        <h2>Start</h2>
-        <p class="hint">Drag the home marker on the map to move it.</p>
+      <details class="section">
+        <summary><h2>Launch point</h2><span class="sum" id="sumStart"></span></summary>
+        <p class="hint">Or drag the home marker on the map.</p>
         <div class="fields" id="startFields"></div>
-      </div>
+      </details>
     </div>
   </aside>
 
@@ -1276,24 +1290,21 @@
           <dt>Next waypoint</dt><dd id="vWp">–</dd>
           <dt>Distance to go</dt><dd id="vDist">–</dd>
           <dt>Off planned route</dt><dd id="vXte">–</dd>
-          <dt>Nav error (est. vs true)</dt><dd id="vNavErr">–</dd>
-          <dt>Uncertainty (95%)</dt><dd id="vSig">–</dd>
-          <dt>Wind, estimated</dt><dd id="vWindEst">–</dd>
-          <dt>Wind, actual</dt><dd id="vWindTrue">–</dd>
-          <dt>Position east</dt><dd id="vE">–</dd>
-          <dt>Position north</dt><dd id="vN">–</dd>
+          <dt>Position error</dt><dd id="vNavErr">–</dd>
+          <dt>Wind</dt><dd id="vWind">–</dd>
           <dt>Ground speed</dt><dd id="vGs">–</dd>
         </dl>
       </div>
       <div class="section">
         <h2>Run summary</h2>
         <dl class="kv" id="summary"></dl>
+        <details><summary>Setup and more numbers</summary><dl class="kv" id="summaryMore"></dl></details>
       </div>
     </div>
 
     <div class="plan-only">
       <div class="section">
-        <h2>Wind</h2>
+        <h2>Wind and gusts</h2>
         <div class="wind-row">
           <svg class="dial" id="windDial" viewBox="-40 -40 80 80" role="slider" tabindex="0" aria-label="Wind direction, the compass direction it blows from" aria-valuemin="0" aria-valuemax="359"></svg>
           <div class="fields" style="grid-template-columns:1fr">
@@ -1308,7 +1319,7 @@
       </div>
       <div class="section">
         <h2>Faults</h2>
-        <p class="hint">Schedule failures to test the failsafes. A duration of 0 lasts until the end of the flight.</p>
+        <p class="hint">Inject failures to test the failsafes. "Lasts 0 s" means until the end of the flight.</p>
         <ol class="fault-list" id="faultList"></ol>
         <div class="row-btns" id="faultAdd">
           <button class="btn small" type="button" data-add="gpsLoss">Add GPS loss</button>
@@ -1316,38 +1327,38 @@
           <button class="btn small" type="button" data-add="engineOut">Add engine failure</button>
         </div>
       </div>
-      <div class="section">
-        <h2>Failsafes</h2>
+      <details class="section">
+        <summary><h2>Failsafes</h2><span class="sum" id="sumFs"></span></summary>
         <p class="hint">GPS lost: hold in a circle, then return home on dead reckoning. Link lost: return home. Engine out: glide home.</p>
         <div class="fields" id="fsFields"></div>
-      </div>
-      <div class="section">
-        <h2>Sensors and estimation</h2>
+      </details>
+      <details class="section">
+        <summary><h2>Sensors</h2><span class="sum" id="sumSn"></span></summary>
         <div class="fields" id="snFields"></div>
         <details><summary>More sensor noise</summary><div class="fields" id="snMore"></div></details>
-      </div>
-      <div class="section">
-        <h2>Guidance</h2>
+      </details>
+      <details class="section">
+        <summary><h2>Guidance</h2><span class="sum" id="sumGd"></span></summary>
         <div class="fields" id="gdFields"></div>
         <details><summary>Path-following tuning</summary><div class="fields" id="gdMore"></div></details>
-      </div>
-      <div class="section">
-        <h2>Aircraft</h2>
+      </details>
+      <details class="section">
+        <summary><h2>Aircraft</h2><span class="sum" id="sumAc"></span></summary>
         <div class="fields" id="acFields"></div>
         <details><summary>Mass, thrust and response</summary><div class="fields" id="acMore"></div></details>
-      </div>
-      <div class="section">
-        <h2>Autopilot gains</h2>
+      </details>
+      <details class="section">
+        <summary><h2>Autopilot gains</h2><span class="sum" id="sumAp"></span></summary>
         <p class="hint">Proportional (P) and integral (I) gains for each loop. Run twice with different settings and compare.</p>
         <div class="fields" id="apFields"></div>
-      </div>
-      <div class="section">
-        <h2>Simulation</h2>
+      </details>
+      <details class="section">
+        <summary><h2>Simulation</h2><span class="sum" id="sumSim"></span></summary>
         <div class="fields" id="simFields"></div>
-      </div>
+      </details>
       <div class="section">
         <h2>Mission file</h2>
-        <p class="hint">The same file runs in the C++ simulator: <code>lettuce --mission mission.json</code></p>
+        <p class="hint">Runs the same in the C++ simulator: <code>lettuce --mission file.json</code></p>
         <div class="row-btns">
           <button class="btn small" type="button" id="copyMission">Copy mission JSON</button>
           <button class="btn small" type="button" id="downloadMission">Download</button>
@@ -1406,7 +1417,7 @@
   const FAULT_LABEL = Object.fromEntries(FAULTS);
   const K95 = 2.45;  // 95% of a 2-D Gaussian lies within 2.45 sigma
   const FONT = (w, s) => `${w} ${s}px 'Barlow Semi Condensed', sans-serif`;
-  const SPEEDS = [1, 2, 5, 10, 20];
+  const SPEEDS = [1, 5, 20];
   const CHANNELS = [
     { label: "Altitude", unit: "m", get: (f, x) => f[x.alt], target: (f, x) => f[x.tgtAlt] },
     { label: "Airspeed", unit: "m/s", get: (f, x) => f[x.speed], target: (f, x) => f[x.tgtSpeed] },
@@ -1503,7 +1514,7 @@
     $("ghostSelect").value = v;
     ghost = v === "" ? null : runs[+v];
     GF = {}; if (ghost) ghost.fields.forEach((f, k) => (GF[f] = k));
-    $("ghostCard").hidden = !ghost;
+    $("keyGhost").hidden = !ghost;
     if (ghost) $("ghostName").textContent = ghost.name;
     buildSummary();
     render();
@@ -1617,7 +1628,7 @@
   // ================================================================ replay side panels
   function buildLists() {
     $("wpList").innerHTML = run.waypoints.map((w, i) =>
-      `<li><span class="id">WP${i + 1}</span><span class="meta">${Math.round(w.alt)} m at ${Math.round(w.speed)} m/s</span><span class="meta">${fmtKm(w.e)} east, ${fmtKm(w.n)} north</span></li>`).join("");
+      `<li><span class="id">WP${i + 1}</span><span class="meta">${Math.round(w.alt)} m at ${Math.round(w.speed)} m/s</span></li>`).join("");
     $("eventList").innerHTML = run.events.map((ev) =>
       `<li><button type="button" class="k-${esc(ev.kind)}" data-t="${+ev.t}"><time>${fmtTime(ev.t, false)}</time><span>${esc(ev.text)}</span></button></li>`).join("");
     const r = run.result;
@@ -1629,14 +1640,13 @@
       : outcome === "timeLimit" ? `Incomplete: ${r.waypointsReached} of ${run.waypoints.length} waypoints`
       : (r.outcomeText || outcome);
     st.className = "status " + (outcome === "complete" ? "ok" : outcome === "rtl" || glidedHome ? "warn" : "bad");
-    $("estLegend").hidden = !hasEst(run);
+    $("keyEst").hidden = !hasEst(run);
     const navBtn = $("channels").children[3];
     if (navBtn) {
       navBtn.disabled = !hasEst(run);
       if (!hasEst(run) && channel === 3) $("channels").children[0].click();
     }
     $("profile").setAttribute("aria-valuemax", duration().toFixed(1));
-    $("trackSub").textContent = run.engine === "browser" ? "Fixed-wing, browser engine" : "Fixed-wing, C++ engine";
     buildSummary();
   }
 
@@ -1653,12 +1663,13 @@
       return fs.length ? fs.map((f) => `${FAULT_LABEL[f.type] || f.type} at ${fmtTime(f.start, false)}${f.duration > 0 ? ` for ${f.duration} s` : ""}`).join(", ") : "None";
     };
     add("Outcome", (r) => r.result.outcomeText || (r.result.complete ? "Mission complete" : "Incomplete"));
-    add("Waypoints", (r) => `${r.result.waypointsReached} of ${r.waypoints.length}`);
     add("Flight time", (r) => fmtTime(r.result.time, false));
-    add("Off route, RMS", (r) => `${(r.result.rmsCrossTrack != null ? r.result.rmsCrossTrack : stats(r).rmsXte).toFixed(0)} m`);
+    add("Off route, average", (r) => `${(r.result.rmsCrossTrack != null ? r.result.rmsCrossTrack : stats(r).rmsXte).toFixed(0)} m`);
     add("Off route, worst", (r) => `${(r.result.maxCrossTrack != null ? r.result.maxCrossTrack : stats(r).maxXte).toFixed(0)} m`);
-    add("Nav error, worst", (r) => hasEst(r) ? `${r.result.maxEstError.toFixed(1)} m` : "None (perfect sensors)");
+    add("Position error, worst", (r) => hasEst(r) ? `${r.result.maxEstError.toFixed(1)} m` : "None");
     add("Faults", faultText);
+    const keyRows = rows.length;
+    add("Waypoints reached", (r) => `${r.result.waypointsReached} of ${r.waypoints.length}`);
     add("Distance flown", (r) => fmtDist(stats(r).dist));
     add("Lowest altitude", (r) => `${r.result.minAltitude.toFixed(1)} m`);
     add("Max bank", (r) => `${r.result.maxBankDeg.toFixed(1)}° of ${r.config.maxBankDeg.toFixed(0)}°`);
@@ -1669,8 +1680,10 @@
     add("Sensors", (r) => r.config.sensors ? "Noisy, with EKF" : "Perfect (truth)");
     add("Throttle feed-forward", (r) => (r.mission && r.mission.autopilot && r.mission.autopilot.throttleFeedForward === false) ? "Off" : "On");
     add("Integrator", (r) => `${r.config.integrator}, ${Number(r.config.physicsHz).toFixed(0)} Hz`);
-    $("summary").innerHTML = rows.map(([l, a, b]) =>
+    const html = (list) => list.map(([l, a, b]) =>
       `<dt>${l}</dt><dd>${esc(a)}${b != null && b !== a ? `<br><span style="color:var(--ghost)">${esc(b)}</span>` : ""}</dd>`).join("");
+    $("summary").innerHTML = html(rows.slice(0, keyRows));
+    $("summaryMore").innerHTML = html(rows.slice(keyRows));
   }
 
   $("eventList").addEventListener("click", (e) => {
@@ -1723,19 +1736,15 @@
     health("hLink", s.link, "Link", "No link");
     health("hEng", s.engine, "Engine", "Engine out");
     const windText = (e, n) => { const sp = Math.hypot(e, n); return sp < 0.05 ? "Calm" : `${sp.toFixed(1)} m/s from ${pad3((Math.atan2(-e, -n) * 180 / Math.PI + 360) % 360)}°`; };
+    const actualWind = F.trueWindE !== undefined ? windText(s.trueWindE, s.trueWindN)
+      : windText((run.config.wind || [0, 0])[0], (run.config.wind || [0, 0])[1]);
     if (hasEst(run)) {
-      $("vNavErr").textContent = `${Math.hypot(s.estE - s.e, s.estN - s.n).toFixed(1)} m`;
-      $("vSig").textContent = `±${ellipse95(s.sigE, s.sigN, s.corr).major.toFixed(1)} m`;
-      $("vWindEst").textContent = windText(s.windE, s.windN);
+      $("vNavErr").innerHTML = `${Math.hypot(s.estE - s.e, s.estN - s.n).toFixed(1)} m<small>95% bound ±${ellipse95(s.sigE, s.sigN, s.corr).major.toFixed(0)} m</small>`;
+      $("vWind").innerHTML = `${esc(actualWind)}<small>estimated ${esc(windText(s.windE, s.windN))}</small>`;
     } else {
       $("vNavErr").textContent = "None (perfect sensors)";
-      $("vSig").textContent = "–";
-      $("vWindEst").textContent = "–";
+      $("vWind").textContent = actualWind;
     }
-    $("vWindTrue").textContent = F.trueWindE !== undefined ? windText(s.trueWindE, s.trueWindN)
-      : windText((run.config.wind || [0, 0])[0], (run.config.wind || [0, 0])[1]);
-    $("vE").textContent = `${s.e.toFixed(0)} m`;
-    $("vN").textContent = `${s.n.toFixed(0)} m`;
     const fr = run.frames, i = s.index;
     const a = fr[Math.max(0, i - 1)], b = fr[Math.min(fr.length - 1, i + 1)];
     const dt = b[F.t] - a[F.t];
@@ -2452,19 +2461,31 @@
     const d = planDistance();
     let est = 0, e = plan.start.e, n = plan.start.n;
     for (const w of plan.waypoints) { est += Math.hypot(w.e - e, w.n - n) / Math.max(w.speed, 1); e = w.e; n = w.n; }
-    const alts = plan.waypoints.map((w) => w.alt);
     const turnR = (plan.start.speed ** 2) / (9.80665 * Math.tan((plan.aircraft.maxBankDeg * Math.PI) / 180));
     $("planStats").innerHTML = [
       ["Waypoints", plan.waypoints.length],
       ["Route length", fmtDist(d)],
       ["Rough flight time", plan.waypoints.length ? fmtTime(est, false) : "–"],
-      ["Altitude range", alts.length ? `${Math.min(...alts)}–${Math.max(...alts)} m` : "–"],
       ["Min turn radius", `${turnR.toFixed(0)} m`],
       ["Wind", plan.wind.speed ? `${plan.wind.speed} m/s from ${Math.round(plan.wind.fromDeg)}°${plan.environment.gustSigma ? ", gusty" : ""}` : plan.environment.gustSigma ? "Gusty" : "Calm"],
       ["Faults", plan.faults.length ? `${plan.faults.length} scheduled` : "None"],
     ].map(([l, v]) => `<div class="stat"><small>${l}</small><b>${esc(v)}</b></div>`).join("");
+    updateSectionSummaries();
     if (full) renderPlanList();
     render();
+  }
+
+  // One-line summaries on the collapsed planner sections.
+  function updateSectionSummaries() {
+    const d = Sim.DEFAULT_MISSION, f = plan.failsafe, sn = plan.sensors, ac = plan.aircraft;
+    const same = (a, b) => Object.keys(b).every((k) => a[k] === b[k]);
+    $("sumFs").textContent = same(f, d.failsafe) ? "Standard" : "Custom";
+    $("sumSn").textContent = sn.enabled ? (same(sn, d.sensors) ? "Noisy + EKF" : `Custom, seed ${sn.seed}`) : "Perfect";
+    $("sumGd").textContent = plan.guidance.pathFollowing ? "Path following" : "Direct to waypoint";
+    $("sumAc").textContent = `${ac.maxBankDeg}° bank, ${ac.maxGammaDeg}° climb`;
+    $("sumAp").textContent = plan.autopilot.throttleFeedForward ? "Feed-forward on" : "Feed-forward off";
+    $("sumSim").textContent = `${plan.sim.integrator}, ${plan.sim.physicsHz} Hz`;
+    $("sumStart").textContent = `${plan.start.alt} m, heading ${plan.start.headingDeg}°`;
   }
 
   $("runBtn").addEventListener("click", runPlan);
@@ -2625,6 +2646,12 @@
   function fmtDist(m) { return m >= 1000 ? `${(m / 1000).toFixed(m % 1000 ? 1 : 0)} km` : `${Math.round(m)} m`; }
   function fmtKm(m) { return Math.abs(m) >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`; }
   function pad3(deg) { return String(Math.round(deg) % 360).padStart(3, "0"); }
+
+  // Read-only view helpers, used by the screenshot script that annotates the README guide.
+  window.lettuceView = {
+    toScreen: (e, n) => { const r = map.getBoundingClientRect(), [x, y] = toScreen(e, n); return [r.left + x, r.top + y]; },
+    at: (time) => (run ? sample(run, F, Math.min(time, duration())) : null),
+  };
 
   // ================================================================ boot
   buildPlanForms();

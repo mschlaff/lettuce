@@ -26,38 +26,157 @@ The browser and C++ engines produce identical flights for all of these, to 0.000
 
 ## Browser console: plan, fly and replay
 
-**[Open the live demo](https://mschlaff.github.io/lettuce/)** to replay the scenarios above or plan your own.
+**[Open the live demo](https://mschlaff.github.io/lettuce/)**. The console has two modes, switched in the top-left:
 
-**Plan mission.** Click the map to drop waypoints, drag them (and the launch point) to move them, and set each leg's altitude and airspeed. You can also set:
+- **Replay** plays back a recorded flight: a map, live readouts and a timeline you can scrub. The demo page includes seven flights, one for each scenario in the table above.
+- **Plan mission** lets you build your own: click waypoints onto the map, set wind, gusts and failures, and press **Run simulation**. The flight runs in your browser in well under a second and opens in Replay.
 
-- **Wind and gusts**
-- **Faults** to inject: GPS loss, lost link or engine failure, each with a start time and duration
-- **Failsafe timeouts**
-- **Sensor noise and biases**, the random seed, or perfect sensors
-- **Guidance:** path following on or off, hold radius
-- **Aircraft limits, autopilot gains and simulation rates**
-
-Presets cover a survey box, racetrack, figure eight, gusty crosswind, GPS dropout, GPS lost for good, lost link and engine failure. **Run simulation** flies the mission in the page and opens the replay. **Reset everything** (click twice) clears your runs.
-
-**Replay.** The tactical map shows:
-
-- the true track
-- the flight software's estimated track and its 95% uncertainty ellipse
-- pins where failsafes fired
-
-The side panels show telemetry, the flight mode (Mission, Hold, Return to launch, Glide), GPS/link/engine health, navigation error and the estimated wind against the actual wind. The timeline plots altitude, airspeed, bank or navigation error, with fault periods shaded and flight modes marked. **Compare with another run** overlays a second flight. **Edit in planner** reopens any run's mission.
+New to it? **[Reading the console](#reading-the-console)** walks through every part of the screen.
 
 ![Path following vs direct-to-waypoint in a crosswind](docs/path-following.png)
 
 *Same crosswind, same aircraft: path following (green) holds the box, while pointing straight at each waypoint (purple) gets blown off the line.*
-
-![Mission planner with faults](docs/planner.png)
 
 The planner's **Copy mission JSON** gives a file the C++ simulator flies identically:
 
 ```bash
 ./build/lettuce --mission mission.json --replay run.json
 ```
+
+## Reading the console
+
+### Replay mode
+
+![Replay mode, annotated](docs/guide-replay.png)
+
+*This flight lost GPS at 1:00. It is now flying home on dead reckoning, with a calm-weather run overlaid in purple for comparison.*
+
+1. **Run picker.** Each run is one recorded flight. Flights you run in the planner are added to this list.
+2. **Outcome:**
+   - green: the mission was completed
+   - amber: the aircraft returned home or glided home after a failure
+   - red: a forced landing away from home, a crash, or the time limit
+3. **Map key.** What each line on the map means.
+4. **Compare with another run.** Overlays a second flight in purple on the map, the timeline and the run summary, where its numbers show in purple under the main run's.
+5. **Mission plan.** The waypoints, each with the altitude and speed the aircraft should fly toward it. Reached waypoints are struck through, and the current target is amber. **Edit in planner** opens this flight's mission in Plan mode.
+6. **Events.** Everything that happened, with the time. Click one to jump there.
+   - red: a failure started
+   - amber: the flight software reacted (a failsafe)
+   - green: something recovered
+7. **The aircraft and its true track** (green). The arrow is the aircraft, and the trail behind it is brighter for the last minute. The thin dotted line ahead shows where it will be in 10 seconds at its current speed. When a failsafe is in control, the label says so, for example `UAV-1 (RTL)`.
+8. **Where the flight software thinks it is** (cyan). The dashed line is the estimated track, and the ring is the 95% uncertainty region: the filter is 95% sure the aircraft is inside it.
+   - With GPS, the ring is a few meters across and is drawn at a minimum size so you can see it.
+   - Without GPS, it grows, as it does here.
+   - When the dashed line drifts away from the green one, the estimate is wrong by that much.
+9. **Pins** mark where a failsafe fired (amber), where something recovered (green), and where the flight ended.
+10. **Waypoints.** Each is a diamond with its target altitude. The current target is amber, and passed ones are hollow. The pale dashed line joining them is the planned route.
+11. **The comparison run** (purple), when one is selected in (4).
+12. **Flight mode and health:**
+    - **Mode:** **Mission** (flying the plan), **Hold** (circling in place), **Return to launch** or **Glide** (engine out)
+    - **Health chips:** GPS, Link and Engine, each turning red when that system is down
+13. **Telemetry.** The aircraft's actual altitude, airspeed, heading and flight path angle (climb or descent). The amber line under each is what the autopilot is asking for. The bank bar has amber ticks at the bank limit, and the throttle bar shows engine power.
+14. **Navigation:**
+    - **Next waypoint:** or, in a failsafe, what the failsafe is doing
+    - **Distance to go:** to that waypoint, or to home in a failsafe
+    - **Off planned route:** how far the aircraft is from the pale dashed line right now
+    - **Position error:** how far the estimate (8) is from the truth (7), with the filter's own 95% bound under it
+    - **Wind:** the actual wind, with the filter's estimate of it underneath
+15. **Run summary:**
+    - **Off route, average and worst:** how closely the aircraft followed the plan
+    - **Position error, worst:** how wrong the estimate ever got
+    - **Faults:** which failures were injected
+    - **Setup and more numbers:** opens the full settings
+16. **Playback.** Play/pause (or the space bar), restart, the clock, and speed (1×, 5×, 20×).
+17. **Timeline channel.** Choose what the chart plots: altitude, airspeed, bank angle or navigation error.
+18. **Timeline.** Drag it, or use the arrow keys (Shift for 10 s steps), to move through the flight.
+    - **Lines:** the green line is the chosen value, and the dashed amber line is its target, or the bank limit.
+    - **Nav error channel:** the cyan dashed line and shading show the filter's 95% bound, and a healthy filter keeps the green error line under it.
+    - **Shaded bands:** periods when GPS (red), the link (amber) or the engine (red) was down.
+    - **Colored strip along the top:** when a failsafe was in control, in amber for Hold, cyan for Return to launch and red for Glide.
+    - **Ticks along the bottom:** waypoints being reached.
+
+### Plan mission mode
+
+![Plan mission mode, annotated](docs/guide-plan.png)
+
+1. **Presets.** Ready-made missions: shapes (survey box, racetrack, figure eight), weather (gusty crosswind) and failures (GPS dropout, GPS lost for good, lost link, engine failure).
+2. **Waypoints.** Each row sets the altitude and airspeed for the leg flown *toward* that waypoint. ↑ ↓ reorder and ✕ deletes. **Return home** adds a final waypoint at the launch point.
+3. **Map.** Click to add a waypoint at the end of the route, and drag waypoints or the green launch arrow to move them. The faint dotted circle around each waypoint is the acceptance radius: arriving inside it counts as reaching the waypoint.
+4. **Launch point.** Where the flight starts, with its altitude, heading and speed.
+5. **Wind and gusts.** The dial sets the direction the wind blows **from** (like a weather report), and the slider sets its speed. **Gusts** adds random gusts of that typical strength, and **Gust length** sets how long each gust lasts.
+6. **Faults.** Add failures to test the failsafes: pick the type, when it starts, and how long it lasts (0 means for the rest of the flight).
+7. **More settings.** Click any of these to open it. The right side shows the current setting.
+   - **Failsafes:**
+     - How long to wait without GPS before circling
+     - How long before going home
+     - How long without the link before going home
+     - The return altitude
+     - The engine-out glide speed
+   - **Sensors:** noise and bias for each sensor and the random seed. Turn this off to fly on perfect knowledge of the true state.
+   - **Guidance:** path following on or off, and the radius of the holding circle.
+   - **Aircraft:** bank and climb limits, mass, thrust, drag and response times.
+   - **Autopilot gains:** the PID gains and throttle feed-forward.
+   - **Simulation:** integrator, physics and control rates, acceptance radius and time limit.
+   - **Mission file:** copy, download or import the mission as JSON.
+8. **Plan check:**
+   - **Route length** and a **rough flight time**, which ignores wind and turns
+   - **Minimum turn radius:** at the start speed and bank limit. Waypoints closer together than this force wide turns.
+9. **Reset everything.** Removes your runs and comparisons and restores the default mission. Click twice to confirm.
+10. **Run simulation.** Flies the mission and switches to Replay. If you flew the same mission before, the previous run is overlaid for comparison.
+
+### Colors
+
+| Color | Means |
+| --- | --- |
+| Green | The aircraft: its true position, track and readings |
+| Cyan | The flight software's estimate and its uncertainty; Return to launch mode |
+| Pale dashed | The planned route and waypoints |
+| Amber | Targets the autopilot is chasing, the current waypoint, limits, and failsafe actions |
+| Red | Failures: no GPS, engine out; forced landings |
+| Purple | The comparison run |
+
+### Glossary
+
+**Truth vs estimate.** The simulator knows exactly where the aircraft is (the truth). The flight software doesn't: it only has noisy sensors, and has to estimate its position. Everything it decides is based on the estimate.
+
+**EKF (extended Kalman filter).** The estimator. It predicts where the aircraft should be from its airspeed and heading, then corrects that guess whenever GPS and barometer readings arrive. It also works out the wind and the hidden errors (biases) in the compass and barometer.
+
+**95% bound / uncertainty ring.** How sure the EKF is. If it's working properly, the true position is inside the ring about 95% of the time.
+
+**Position error.** The distance between the estimate and the truth.
+
+**Dead reckoning.** Navigating without GPS, from airspeed, heading and the last wind estimate. Errors build up over time, which is why the ring grows.
+
+**Bias.** A sensor error that stays constant. In this simulator the compass reads 3° off and the barometer reads 4 m high, and the EKF has to discover both.
+
+**Waypoint, leg.** A waypoint is a point to fly to. A leg is the straight line between two waypoints.
+
+**Path following / off planned route.** With path following on, the aircraft steers to stay on each leg's line instead of just pointing at the next waypoint, which matters in wind. "Off route" measures how far it strayed from those lines. "Average" is an RMS (root-mean-square) average.
+
+**Turn anticipation.** The aircraft starts turning before it reaches a waypoint, so it rolls onto the next leg instead of overshooting the corner.
+
+**Heading vs course.** Heading is where the nose points. Course is the direction the aircraft actually moves over the ground. They differ in a crosswind.
+
+**Bank angle.** How far the wings are tilted. Fixed-wing aircraft turn by banking.
+
+**Flight path angle.** The climb (positive) or descent (negative) angle.
+
+**Throttle feed-forward.** The autopilot works out how much extra power a climb needs and applies it up front, instead of waiting for the airspeed to drop.
+
+**Failsafe.** An automatic reaction to a failure:
+- **Hold:** circle in place, for a short GPS loss.
+- **Return to launch (RTL):** fly home, for a lost command link or a long GPS loss. Once started, it doesn't stop until the aircraft is home.
+- **Glide:** engine failure. The aircraft flies home without power at its best glide speed.
+
+**Lost link.** The aircraft stops hearing from the ground station.
+
+**Gusts.** Random changes in the wind on top of the steady wind.
+
+**Seed.** The starting number for the random sensor noise. The same seed always gives the same flight, and a different seed gives a different but statistically similar one.
+
+**RK4 / Euler, physics rate, control rate.** How the simulator advances time. The physics updates 100 times a second, and the flight software runs 50 times a second, like real flight computers.
+
+**Replay file, mission file.** A mission file is the input: waypoints, wind, faults and settings. A replay file is the recorded result. Both are plain JSON, and the C++ simulator and the browser read the same formats.
 
 ## Flight software
 
