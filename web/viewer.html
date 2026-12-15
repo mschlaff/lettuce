@@ -96,6 +96,9 @@
     background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px; padding: 5px 8px;
   }
   .run select { max-width: 360px; font-family: var(--cond); font-size: 15px; }
+  #runSelect { flex: 0 1 360px; min-width: 0; }
+  #vehSelect { flex: none; min-width: 96px; }
+  .run .status { flex: none; }
   .status { font: 500 14px/1 var(--cond); padding: 5px 9px; border-radius: 3px; border: 1px solid currentColor; white-space: nowrap; }
   .status.ok { color: var(--ok); } .status.warn { color: var(--caution); } .status.bad { color: var(--bad); }
   .btn {
@@ -146,6 +149,14 @@
   .health::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
   .health.down { color: var(--bad); border-color: rgba(240,138,122,.6); }
   .health.down::before { background: var(--bad); }
+  .health.giveway { color: var(--caution); border-color: rgba(240,169,59,.6); }
+  .health.giveway::before { background: var(--caution); }
+  .fault-list li.team { grid-template-areas: "type veh del" "start dur del"; }
+  .fault-list .fveh { grid-area: veh; font: 600 14px var(--cond); }
+  .events button.past.k-team { color: var(--est); }
+  .events button.past.k-traffic { color: var(--caution); }
+  .key .sw.mate { border-top: 2px solid rgba(143,212,107,.4); }
+  .key .sw.radio { border-top: 1px dashed rgba(211,227,213,.6); }
 
   .fault-list { list-style: none; margin: 0 0 4px; padding: 0; }
   .fault-list li { display: grid; grid-template-columns: 1fr 1fr auto; grid-template-areas: "type type del" "start dur del"; gap: 4px 8px; align-items: end; padding: 8px 0; border-bottom: 1px dashed var(--rule); }
@@ -320,6 +331,7 @@
     <div class="run replay-only">
       <label class="sr" for="runSelect">Run</label>
       <select id="runSelect"></select>
+      <select id="vehSelect" hidden aria-label="Aircraft to follow"></select>
       <span id="status" class="status"></span>
     </div>
     <div class="run plan-only"><span class="hint" style="margin:0">Click the map to add waypoints, drag to move them, then run the simulation.</span></div>
@@ -356,7 +368,9 @@
         <ul class="key">
           <li><span class="sw"></span>Where the aircraft actually flew</li>
           <li id="keyEst"><span class="sw est"></span>Where it thinks it is (ring: 95% sure)</li>
-          <li><span class="sw plan"></span>Planned route</li>
+          <li id="keyRoute"><span class="sw plan"></span>Planned route</li>
+          <li id="keyTeam" hidden><span class="sw mate"></span>Teammates</li>
+          <li id="keyRadio" hidden><span class="sw radio"></span>Radio contact in the last second</li>
           <li id="keyGhost" hidden><span class="sw ghost"></span><span id="ghostName"></span></li>
           <li><span class="sw pin"></span>Failsafe or end of flight</li>
         </ul>
@@ -367,7 +381,7 @@
         </div>
       </div>
       <div class="section">
-        <h2>Mission plan <button class="btn small" id="editRunBtn" type="button">Edit in planner</button></h2>
+        <h2><span id="wpTitle">Mission plan</span> <button class="btn small" id="editRunBtn" type="button">Edit in planner</button></h2>
         <ol class="wps" id="wpList"></ol>
       </div>
       <div class="section">
@@ -413,7 +427,25 @@
         </div>
       </div>
       <div class="section">
-        <h2>Waypoints <span id="wpCount" class="hint" style="margin:0"></span></h2>
+        <h2>Team</h2>
+        <div class="fields">
+          <label class="wide">Aircraft
+            <select id="tm_count"><option value="1">1: fly alone</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select>
+          </label>
+        </div>
+        <div id="teamFields" hidden>
+          <p class="hint">With two or more aircraft, the waypoints become targets the team shares out, in any order. Each aircraft launches 250 m to the right of the last and returns to its own launch point.</p>
+          <div class="fields">
+            <label>Radio loss (%) <input type="number" id="tm_drop" min="0" max="95" step="5"></label>
+            <label>Radio range (m) <input type="number" id="tm_range" min="100" step="500"></label>
+            <label>Broadcasts per second <input type="number" id="tm_rate" min="0.2" max="10" step="0.5"></label>
+            <label>Min separation (m) <input type="number" id="tm_min" min="20" max="1000" step="10"></label>
+            <label class="check wide"><input type="checkbox" id="tm_sep"><span>Traffic avoidance<small>Give way by turning and climbing or descending</small></span></label>
+          </div>
+        </div>
+      </div>
+      <div class="section">
+        <h2><span id="wpHead">Waypoints</span> <span id="wpCount" class="hint" style="margin:0"></span></h2>
         <p class="hint">Click the map to add one, or enter a position below. Click a WP label to select it (click again to deselect).</p>
         <ol class="edit-wps" id="editWps"></ol>
         <div class="add-wp" id="addWp">
@@ -495,6 +527,7 @@
           <span class="health" id="hGps">GPS</span>
           <span class="health" id="hLink">Link</span>
           <span class="health" id="hEng">Engine</span>
+          <span class="health giveway" id="hTraffic" hidden>Giving way to traffic</span>
         </div>
         <div class="readout">
           <div class="metric"><div class="label">Altitude</div><div class="value" id="vAlt">–</div><div class="target" id="tAlt"></div></div>
@@ -699,7 +732,28 @@
     { name: "Engine failure: glide home", make: () => {
       const m = Sim.clone(Sim.DEFAULT_MISSION); m.name = "Engine failure";
       m.faults = [{ type: "engineOut", start: 100, duration: 0 }]; return m; } },
+    { name: "Team: 3 aircraft share 8 targets", make: () => Sim.teamDemo(3) },
+    { name: "Team: engine failure, the others take over", make: () => {
+      const m = Sim.teamDemo(3); m.name = "Team: engine failure";
+      m.faults = [{ type: "engineOut", start: 45, duration: 0, vehicle: 2 }]; return m; } },
+    { name: "Team: 50% radio loss and a lost link", make: () => {
+      const m = Sim.teamDemo(4); m.name = "Team: bad radio";
+      m.team.comms.dropRate = 0.5; m.faults = [{ type: "linkLoss", start: 50, duration: 0, vehicle: 1 }]; return m; } },
+    { name: "Team: four-way crossing (traffic avoidance)", make: () => crossingTeam() },
   ];
+  // Four aircraft 2 km out on the compass points, each with a target 60 m
+  // short of the middle: they all meet there at once. Turn traffic
+  // avoidance off to see how close they come without it.
+  function crossingTeam() {
+    const m = Sim.teamDemo(4);
+    m.name = "Team: four-way crossing";
+    const d = 2000, off = 60;
+    m.team.vehicles = [[-d, 0, 90], [0, d, 180], [d, 0, 270], [0, -d, 0]]
+      .map(([e, n, h], i) => ({ name: `UAV-${i + 1}`, e, n, alt: 120, headingDeg: h, speed: 30 }));
+    m.waypoints = [[-off, 0], [0, off], [off, 0], [0, -off]].map(([e, n]) => ({ e, n, alt: 120, speed: 30 }));
+    m.start = { e: -d, n: 0, alt: 120, headingDeg: 90, speed: 30 };
+    return m;
+  }
   function withWps(name, list) {
     const m = Sim.clone(Sim.DEFAULT_MISSION);
     m.name = name;
@@ -711,8 +765,34 @@
   function normalize(data) {
     if (!data) return [];
     const list = Array.isArray(data.runs) ? data.runs : [data];
-    return list.filter((r) => r && r.format && /^(lettuce|uav-sil-sim)\/replay@/.test(String(r.format)));
+    return list.filter((r) => r && r.format && /^(lettuce|uav-sil-sim)\/replay@/.test(String(r.format))).map(prepTeam);
   }
+
+  // A team replay holds one recording per aircraft. The console shows one
+  // aircraft in full (the "selected" one: telemetry, estimate, timeline,
+  // events) and the rest on the map, so the selected aircraft's recording
+  // is swapped into the run's frames/events/result.
+  function prepTeam(r) {
+    if (r.kind !== "team" || !Array.isArray(r.vehicles) || r.team) return r;
+    r.team = {
+      vehicles: r.vehicles, result: r.result, targets: r.targets || [], vi: 0,
+      duration: Math.max(...r.vehicles.map((v) => v.frames[v.frames.length - 1][0])),
+    };
+    applyVehicle(r, 0);
+    return r;
+  }
+  function applyVehicle(r, i) {
+    const v = r.team.vehicles[i];
+    r.team.vi = i; r.frames = v.frames; r.events = v.events; r.result = v.result; r._stats = null;
+  }
+  function selectVehicle(i) {
+    if (!run || !run.team) return;
+    applyVehicle(run, i);
+    $("vehSelect").value = i;
+    buildLists();
+    render();
+  }
+  $("vehSelect").addEventListener("change", (e) => selectVehicle(+e.target.value));
 
   function setRuns(list, keepIndex = 0) {
     runs = list;
@@ -729,8 +809,17 @@
     run = runs[i];
     $("runSelect").value = i;
     F = {}; run.fields.forEach((f, k) => (F[f] = k));
-    if (ghost === run) setGhost("");
-    [...$("ghostSelect").options].forEach((o) => (o.disabled = o.value === String(i)));
+    if (ghost === run || (run.team && ghost)) setGhost("");
+    [...$("ghostSelect").options].forEach((o) => (o.disabled = o.value === String(i) || (o.value !== "" && !!runs[+o.value].team)));
+    $("ghostSelect").disabled = !!run.team;
+    const vs = $("vehSelect");
+    vs.hidden = !run.team;
+    if (run.team) {
+      vs.innerHTML = run.team.vehicles.map((v, k) => `<option value="${k}">${esc(v.name)}</option>`).join("");
+      vs.value = run.team.vi;
+    }
+    $("keyRoute").hidden = !!run.team;
+    $("keyTeam").hidden = $("keyRadio").hidden = !run.team;
     t = 0; playing = false; updatePlayIcon();
     buildLists();
     fitMission();
@@ -779,7 +868,7 @@
   }
 
   // ================================================================ sampling
-  const duration = (r = run) => r.frames[r.frames.length - 1][r === run ? F.t : GF.t];
+  const duration = (r = run) => r.team ? r.team.duration : r.frames[r.frames.length - 1][r === run ? F.t : GF.t];
 
   function frameIndex(r, idx, time) {
     const fr = r.frames;
@@ -811,6 +900,10 @@
       mode: idx.mode !== undefined ? a[idx.mode] : 0,
       gps: idx.gps !== undefined ? a[idx.gps] : 1, link: idx.link !== undefined ? a[idx.link] : 1,
       engine: idx.engine !== undefined ? a[idx.engine] : 1,
+      target: idx.target !== undefined ? a[idx.target] : -1,
+      avoid: idx.avoid !== undefined ? a[idx.avoid] : 0,
+      heard: idx.heard !== undefined ? a[idx.heard] : 0,
+      ended: time > fr[fr.length - 1][idx.t] + 1e-6,
     };
   }
 
@@ -859,8 +952,14 @@
 
   // ================================================================ replay side panels
   function buildLists() {
-    $("wpList").innerHTML = run.waypoints.map((w, i) =>
-      `<li><span class="id">WP${i + 1}</span><span class="meta">${Math.round(w.alt)} m at ${Math.round(w.speed)} m/s</span></li>`).join("");
+    const tm = run.team;
+    $("wpTitle").textContent = tm ? "Targets" : "Mission plan";
+    $("wpList").innerHTML = run.waypoints.map((w, i) => {
+      if (!tm) return `<li><span class="id">WP${i + 1}</span><span class="meta">${Math.round(w.alt)} m at ${Math.round(w.speed)} m/s</span></li>`;
+      const tg = tm.targets[i] || { visitedAt: -1, by: -1 };
+      const who = tg.by >= 0 && tm.vehicles[tg.by] ? tm.vehicles[tg.by].name : "";
+      return `<li><span class="id">T${i + 1}</span><span class="meta">${tg.visitedAt >= 0 ? `${esc(who)} at ${fmtTime(tg.visitedAt, false)}` : "Not visited"}</span></li>`;
+    }).join("");
     $("eventList").innerHTML = run.events.map((ev) =>
       `<li><button type="button" class="k-${esc(ev.kind)}" data-t="${+ev.t}"><time>${fmtTime(ev.t, false)}</time><span>${esc(ev.text)}</span></button></li>`).join("");
     const r = run.result;
@@ -872,6 +971,10 @@
       : outcome === "timeLimit" ? `Incomplete: ${r.waypointsReached} of ${run.waypoints.length} waypoints`
       : (r.outcomeText || outcome);
     st.className = "status " + (outcome === "complete" ? "ok" : outcome === "rtl" || glidedHome ? "warn" : "bad");
+    if (tm) {
+      st.textContent = tm.result.outcomeText;
+      st.className = "status " + (tm.result.success ? "ok" : tm.result.complete ? "warn" : "bad");
+    }
     $("keyEst").hidden = !hasEst(run);
     const navBtn = $("channels").children[3];
     if (navBtn) {
@@ -884,6 +987,7 @@
 
   function buildSummary() {
     if (!run) return;
+    if (run.team) { buildTeamSummary(); return; }
     const rows = [];
     const add = (label, f) => rows.push([label, f(run), ghost ? f(ghost) : null]);
     const windText = (r) => {
@@ -918,6 +1022,36 @@
     $("summaryMore").innerHTML = html(rows.slice(keyRows));
   }
 
+  function buildTeamSummary() {
+    const tm = run.team, tr = tm.result, v = tm.vehicles[tm.vi], vr = v.result;
+    const minSep = run.mission && run.mission.team ? run.mission.team.separation.minDistance : 120;
+    const mine = tm.targets.filter((tg) => tg.by === tm.vi).length;
+    const pct = tr.messagesSent ? Math.round((100 * tr.messagesDelivered) / tr.messagesSent) : 100;
+    const key = [
+      ["Outcome", tr.outcomeText],
+      ["Targets visited", `${tr.visited} of ${tr.targets}`],
+      ["Visited twice", String(tr.duplicates)],
+      ["Taken over from a teammate", `${tr.reallocations} target${tr.reallocations === 1 ? "" : "s"}`],
+      ["Closest two aircraft came", `${tr.minSeparation.toFixed(0)} m`],
+      ["Separation losses", `${tr.separationLosses} (inside ${minSep} m)`],
+      ["Radio messages delivered", `${pct}% of ${tr.messagesSent}`],
+    ];
+    const windW = run.config.wind || [0, 0], ws = Math.hypot(windW[0], windW[1]);
+    const more = [
+      [v.name, vr.outcomeText],
+      [`${v.name}: targets visited`, String(mine)],
+      [`${v.name}: flight time`, fmtTime(vr.time, false)],
+      [`${v.name}: worst position error`, hasEst(run) ? `${vr.maxEstError.toFixed(1)} m` : "None"],
+      ["Aircraft", String(tm.vehicles.length)],
+      ["Wind", ws ? `${ws.toFixed(1)} m/s from ${Math.round((Math.atan2(-windW[0], -windW[1]) * 180 / Math.PI + 360) % 360)}°` : "Calm"],
+      ["Gusts", run.config.gustSigma ? `${run.config.gustSigma} m/s` : "None"],
+      ["Sensors", run.config.sensors ? "Noisy, with EKF" : "Perfect (truth)"],
+    ];
+    const html = (list) => list.map(([l, a]) => `<dt>${esc(l)}</dt><dd>${esc(a)}</dd>`).join("");
+    $("summary").innerHTML = html(key);
+    $("summaryMore").innerHTML = html(more);
+  }
+
   $("eventList").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-t]");
     if (b) { t = Math.min(+b.dataset.t, duration()); render(); }
@@ -949,7 +1083,25 @@
     const total = run.waypoints.length;
     const done = s.wp >= total || (run.result.complete && t >= duration() - 1e-6);
     const home = { e: run.frames[0][F.e], n: run.frames[0][F.n] };
-    if (s.mode !== 0) {
+    $("hTraffic").hidden = !(run.team && s.avoid && !s.ended);
+    if (run.team) {
+      const toHome = Math.hypot(home.e - s.e, home.n - s.n);
+      if (s.ended) {
+        $("vWp").textContent = run.result.outcomeText;
+        $("vDist").textContent = "–";
+      } else if (s.mode !== 0) {
+        $("vWp").textContent = ["", "Holding position", "Returning to launch", "Gliding home"][s.mode];
+        $("vDist").textContent = s.mode === 1 ? "–" : `${fmtDist(toHome)} to home`;
+      } else if (s.target >= 0 && run.waypoints[s.target]) {
+        const w = run.waypoints[s.target];
+        $("vWp").textContent = `Target T${s.target + 1}`;
+        $("vDist").textContent = fmtDist(Math.hypot(w.e - s.e, w.n - s.n));
+      } else {
+        $("vWp").textContent = toHome < 450 ? "Standing by over launch point" : "Heading home";
+        $("vDist").textContent = `${fmtDist(toHome)} to home`;
+      }
+      $("vXte").textContent = "–";
+    } else if (s.mode !== 0) {
       $("vWp").textContent = ["", "Holding position", "Returning to launch", "Gliding home"][s.mode];
       $("vDist").textContent = s.mode === 1 ? "–" : `${fmtDist(Math.hypot(home.e - s.e, home.n - s.n))} to home`;
       $("vXte").textContent = "–";
@@ -983,6 +1135,12 @@
     $("vGs").textContent = dt > 0 ? `${(Math.hypot(b[F.e] - a[F.e], b[F.n] - a[F.n]) / dt).toFixed(1)} m/s` : "–";
 
     [...$("wpList").children].forEach((li, k) => {
+      if (run.team) {
+        const tg = run.team.targets[k];
+        li.classList.toggle("done", !!tg && tg.visitedAt >= 0 && tg.visitedAt <= t + 1e-6);
+        li.classList.toggle("active", k === s.target && !s.ended);
+        return;
+      }
       li.classList.toggle("done", k < s.wp || done);
       li.classList.toggle("active", k === s.wp && !done);
     });
@@ -1092,11 +1250,13 @@
   function fitMission() {
     if (!mw) return;
     if (mode === "plan") {
-      fitPoints([[plan.start.e, plan.start.n], ...plan.waypoints.map((w) => [w.e, w.n])]);
+      const launches = plan.team && plan.team.vehicles.length >= 2 ? plan.team.vehicles.map((v) => [v.e, v.n]) : [];
+      fitPoints([[plan.start.e, plan.start.n], ...launches, ...plan.waypoints.map((w) => [w.e, w.n])]);
       return;
     }
     if (!run) return;
     const pts = run.waypoints.map((w) => [w.e, w.n]);
+    if (run.team) for (const v of run.team.vehicles) for (let i = 0; i < v.frames.length; i += 10) pts.push([v.frames[i][F.e], v.frames[i][F.n]]);
     for (let i = 0; i < run.frames.length; i += 5) {
       pts.push([run.frames[i][F.e], run.frames[i][F.n]]);
       if (F.estE !== undefined) pts.push([run.frames[i][F.estE], run.frames[i][F.estN]]);
@@ -1151,7 +1311,7 @@
     ctx.stroke(); ctx.setLineDash([]);
   }
 
-  function drawWaypoint(ctx, w, i, state, homeWp, label2) {
+  function drawWaypoint(ctx, w, i, state, homeWp, label2, label1) {
     const [x, y] = toScreen(w.e, w.n);
     const active = state === "active", passed = state === "passed", sel = state === "selected";
     ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
@@ -1167,7 +1327,7 @@
     }
     const [mcx, mcy] = toScreen(missionCenter[0], missionCenter[1]);
     const right = x >= mcx, below = y >= mcy;
-    const l1 = `WP${i + 1}`, l2 = label2 || `${Math.round(w.alt)} m${i === homeWp ? ", home" : ""}`;
+    const l1 = label1 || `WP${i + 1}`, l2 = label2 || `${Math.round(w.alt)} m${i === homeWp ? ", home" : ""}`;
     ctx.font = FONT(600, 14);
     const bw = Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width + 2) + 12;
     const bx = Math.max(4, Math.min(mw - bw - 4, right ? x + 14 : x - 14 - bw));
@@ -1202,10 +1362,10 @@
     ctx.fillStyle = C.text; ctx.font = FONT(500, 13); ctx.fillText(lines, tx + 7, ty + 31);
   }
 
-  function drawTrack(ctx, r, idx, s, color, rgb, recentBright) {
+  function drawTrack(ctx, r, idx, s, color, rgb, recentBright, alpha = 0.55, width = 2.5) {
     const fr = r.frames, last = s.index;
     ctx.lineCap = "round"; ctx.lineJoin = "round";
-    ctx.strokeStyle = `rgba(${rgb},.55)`; ctx.lineWidth = 2.5; ctx.beginPath();
+    ctx.strokeStyle = `rgba(${rgb},${alpha})`; ctx.lineWidth = width; ctx.beginPath();
     for (let i = 0; i <= last; i++) { const [x, y] = toScreen(fr[i][idx.e], fr[i][idx.n]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
     const [sx, sy] = toScreen(s.e, s.n); ctx.lineTo(sx, sy); ctx.stroke();
     if (!recentBright) return;
@@ -1287,7 +1447,69 @@
     }
   }
 
+  // Team replay: every aircraft's track, the shared targets, radio contact
+  // between aircraft, and who is giving way. The selected aircraft gets the
+  // full treatment (estimate, bright track, label box).
+  function drawTeamReplay(s) {
+    const ctx = mctx, tm = run.team;
+    const home = { e: run.frames[0][F.e], n: run.frames[0][F.n] };
+    const step = drawBase(ctx, home);
+    const minSep = run.mission && run.mission.team ? run.mission.team.separation.minDistance : 120;
+    // launch points
+    ctx.font = FONT(500, 12);
+    tm.vehicles.forEach((v) => {
+      const [hx, hy] = toScreen(v.frames[0][F.e], v.frames[0][F.n]);
+      ctx.strokeStyle = C.plan; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(hx - 6, hy); ctx.lineTo(hx + 6, hy); ctx.moveTo(hx, hy - 6); ctx.lineTo(hx, hy + 6); ctx.stroke();
+    });
+    // targets
+    run.waypoints.forEach((w, i) => {
+      const tg = tm.targets[i];
+      const visited = !!tg && tg.visitedAt >= 0 && tg.visitedAt <= t + 1e-6;
+      const state = i === s.target && s.mode === 0 && !s.ended ? "active" : visited ? "passed" : "";
+      drawWaypoint(ctx, w, i, state, -1, visited ? `${tm.vehicles[tg.by].name}, ${fmtTime(tg.visitedAt, false)}` : `${Math.round(w.alt)} m`, `T${i + 1}`);
+    });
+    const ss = tm.vehicles.map((v, i) => (i === tm.vi ? s : sample({ frames: v.frames }, F, t)));
+    // radio contact in the last second
+    ctx.setLineDash([3, 5]); ctx.strokeStyle = "rgba(211,227,213,.35)"; ctx.lineWidth = 1;
+    for (let i = 0; i < ss.length; i++) {
+      for (let j = i + 1; j < ss.length; j++) {
+        if (ss[i].ended || ss[j].ended) continue;
+        if (!((ss[i].heard >> j) & 1) && !((ss[j].heard >> i) & 1)) continue;
+        const [x0, y0] = toScreen(ss[i].e, ss[i].n), [x1, y1] = toScreen(ss[j].e, ss[j].n);
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      }
+    }
+    ctx.setLineDash([]);
+    tm.vehicles.forEach((v, i) => { if (i !== tm.vi) drawTrack(ctx, { frames: v.frames }, F, ss[i], C.friendly, "143,212,107", false, 0.3, 1.8); });
+    drawTrack(ctx, run, F, s, C.friendly, "143,212,107", true);
+    if (hasEst(run)) drawEstimateTrail(ctx, s);
+    drawEventPins(ctx);
+    // giving-way rings, then teammates
+    ss.forEach((q) => {
+      if (!q.avoid || q.ended) return;
+      const [x, y] = toScreen(q.e, q.n);
+      ctx.strokeStyle = C.caution; ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.arc(x, y, Math.max(14, (minSep / 2) * view.scale), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    });
+    tm.vehicles.forEach((v, i) => {
+      if (i === tm.vi) return;
+      const q = ss[i];
+      const color = q.ended ? C.dim : q.mode ? MODE_COLOR[q.mode] : "rgba(143,212,107,.8)";
+      drawAircraft(ctx, q, color, "", "");
+      const [x, y] = toScreen(q.e, q.n);
+      ctx.font = FONT(600, 12); ctx.fillStyle = color;
+      ctx.fillText(q.ended ? `${v.name} (landed)` : q.mode ? `${v.name} (${["", "HOLD", "RTL", "GLIDE"][q.mode]})` : v.name, x + 13, y - 10);
+    });
+    const name = tm.vehicles[tm.vi].name;
+    const tag = s.ended ? `${name} (landed)` : s.mode ? `${name} (${["", "HOLD", "RTL", "GLIDE"][s.mode]})` : name;
+    drawAircraft(ctx, s, s.ended ? C.dim : s.mode ? MODE_COLOR[s.mode] : C.friendly, tag, `${s.alt.toFixed(0)} m  ${s.speed.toFixed(0)} m/s`);
+    if (hasEst(run) && !s.ended) drawEstimate(ctx, s);
+    drawOverlays(ctx, step, run.config.wind);
+  }
+
   function drawReplay(s) {
+    if (run.team) { drawTeamReplay(s); return; }
     const ctx = mctx;
     const home = { e: run.frames[0][F.e], n: run.frames[0][F.n] };
     const step = drawBase(ctx, home);
@@ -1318,11 +1540,20 @@
     ctx.strokeStyle = "rgba(217,211,194,.25)"; ctx.setLineDash([2, 4]); ctx.lineWidth = 1;
     plan.waypoints.forEach((w) => { const [x, y] = toScreen(w.e, w.n); ctx.beginPath(); ctx.arc(x, y, plan.sim.acceptanceRadius * view.scale, 0, Math.PI * 2); ctx.stroke(); });
     ctx.setLineDash([]);
-    drawRoute(ctx, home, plan.waypoints, 0.8);
-    const homeWp = drawHome(ctx, home, plan.waypoints, drag && drag.kind === "home");
-    plan.waypoints.forEach((w, i) => drawWaypoint(ctx, w, i, i === selWp ? "selected" : "", homeWp, `${Math.round(w.alt)} m, ${Math.round(w.speed)} m/s`));
+    const team = isTeam(plan);
+    if (!team) drawRoute(ctx, home, plan.waypoints, 0.8);
+    const homeWp = drawHome(ctx, home, team ? [] : plan.waypoints, drag && drag.kind === "home");
+    plan.waypoints.forEach((w, i) => drawWaypoint(ctx, w, i, i === selWp ? "selected" : "", homeWp, `${Math.round(w.alt)} m, ${Math.round(w.speed)} m/s`, team ? `T${i + 1}` : ""));
     // start aircraft
-    drawAircraft(ctx, { e: plan.start.e, n: plan.start.n, heading: plan.start.headingDeg, bank: 0, speed: plan.start.speed }, C.friendly, "", "");
+    if (team) {
+      plan.team.vehicles.forEach((v) => {
+        drawAircraft(ctx, { e: v.e, n: v.n, heading: v.headingDeg, bank: 0, speed: v.speed }, C.friendly, "", "");
+        const [x, y] = toScreen(v.e, v.n);
+        ctx.font = FONT(600, 12); ctx.fillStyle = C.friendly; ctx.fillText(v.name, x + 13, y + 20);
+      });
+    } else {
+      drawAircraft(ctx, { e: plan.start.e, n: plan.start.n, heading: plan.start.headingDeg, bank: 0, speed: plan.start.speed }, C.friendly, "", "");
+    }
     drawOverlays(ctx, step, Sim.windVector(plan));
   }
 
@@ -1396,6 +1627,15 @@
     const wasSingle = pointers.size === 1;
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinchDist = 0;
+    if (wasSingle && e.type === "pointerup" && mode === "replay" && run && run.team && moved < 5 && downAt) {
+      let best = -1, bd = 22;
+      run.team.vehicles.forEach((v, i) => {
+        const q = sample({ frames: v.frames }, F, t), [x, y] = toScreen(q.e, q.n);
+        const d = Math.hypot(x - downAt[0], y - downAt[1]);
+        if (d < bd) { bd = d; best = i; }
+      });
+      if (best >= 0 && best !== run.team.vi) selectVehicle(best);
+    }
     if (wasSingle && e.type === "pointerup" && mode === "plan" && !drag && moved < 5 && downAt) {
       const [we, wn] = toWorld(downAt[0], downAt[1]);
       addWaypoint(Math.round(we / 10) * 10, Math.round(wn / 10) * 10);
@@ -1662,6 +1902,13 @@
     else if (id.startsWith("sn_") && ok) plan.sensors[id.slice(3)] = v;
     else if (id.startsWith("gd_") && ok) plan.guidance[id.slice(3)] = v;
     else if (el.dataset.ftype != null) plan.faults[+el.dataset.ftype].type = el.value;
+    else if (el.dataset.fveh != null) plan.faults[+el.dataset.fveh].vehicle = +el.value;
+    else if (id === "tm_count") { layoutTeam(+el.value); syncTeamForms(); renderFaults(); renderPlanList(); fitMission(); }
+    else if (id === "tm_sep") { if (plan.team) plan.team.separation.enabled = el.checked; }
+    else if (id === "tm_drop" && ok && plan.team) plan.team.comms.dropRate = Math.min(0.95, Math.max(0, v / 100));
+    else if (id === "tm_range" && ok && plan.team) plan.team.comms.range = v;
+    else if (id === "tm_rate" && ok && plan.team) plan.team.comms.rateHz = v;
+    else if (id === "tm_min" && ok && plan.team) plan.team.separation.minDistance = v;
     else if (el.dataset.fault != null && ok) plan.faults[+el.dataset.fault][el.dataset.k] = v;
     else if (id.startsWith("st_") && ok) plan.start[id.slice(3)] = v;
     else if (id.startsWith("ac_") && ok) plan.aircraft[id.slice(3)] = v;
@@ -1682,9 +1929,50 @@
     e.target.value = "";
   });
 
+  // ---- team planning
+  const isTeam = (m) => !!(m && m.team && m.team.vehicles && m.team.vehicles.length >= 2);
+  const TEAM_DEFAULTS = {
+    comms: { rateHz: 2, range: 5000, dropRate: 0.1, lostAfter: 5 },
+    separation: { enabled: true, minDistance: 120, verticalBuffer: 30, lookahead: 20, turnDeg: 45 },
+    reallocateAfter: 2,
+  };
+  let teamSig = "";
+  const teamSignature = () => JSON.stringify([plan.start, isTeam(plan) ? plan.team.vehicles.length : 1]);
+  // Launch points 250 m apart, to the right of the launch heading.
+  function layoutTeam(n) {
+    if (n < 2) {
+      if (plan.team) plan.team = null;
+      plan.faults.forEach((f) => (f.vehicle = 1));
+      teamSig = teamSignature();
+      return;
+    }
+    if (!plan.team) plan.team = Sim.clone({ vehicles: [], ...TEAM_DEFAULTS });
+    const h = (plan.start.headingDeg * Math.PI) / 180, rx = Math.cos(h), ry = -Math.sin(h);
+    plan.team.vehicles = [...Array(n).keys()].map((i) => ({
+      name: `UAV-${i + 1}`, e: Math.round(plan.start.e + 250 * i * rx), n: Math.round(plan.start.n + 250 * i * ry),
+      alt: plan.start.alt, headingDeg: plan.start.headingDeg, speed: plan.start.speed,
+    }));
+    plan.faults.forEach((f) => { if (!(f.vehicle >= 1 && f.vehicle <= n)) f.vehicle = 1; });
+    teamSig = teamSignature();
+  }
+  function syncTeamForms() {
+    const team = isTeam(plan);
+    $("wpHead").textContent = team ? "Targets" : "Waypoints";
+    $("tm_count").value = String(team ? Math.min(6, plan.team.vehicles.length) : 1);
+    $("teamFields").hidden = !team;
+    if (!team) return;
+    $("tm_drop").value = Math.round(plan.team.comms.dropRate * 100);
+    $("tm_range").value = plan.team.comms.range;
+    $("tm_rate").value = plan.team.comms.rateHz;
+    $("tm_min").value = plan.team.separation.minDistance;
+    $("tm_sep").checked = plan.team.separation.enabled;
+  }
+
   function loadPlan(m) {
     plan = Sim.clone(m);
     selWp = -1;
+    teamSig = teamSignature();
+    syncTeamForms();
     syncPlanForms();
     fitMission();
     planChanged(true);
@@ -1693,7 +1981,7 @@
   function renderPlanList() {
     $("editWps").innerHTML = plan.waypoints.map((w, i) => `
       <li class="${i === selWp ? "sel" : ""}" data-row="${i}">
-        <span class="id" data-pick="${i}">WP${i + 1}</span>
+        <span class="id" data-pick="${i}">${isTeam(plan) ? "T" : "WP"}${i + 1}</span>
         <label>Alt (m)<input type="number" step="5" data-wp="${i}" data-k="alt" value="${+w.alt}"></label>
         <label>Speed (m/s)<input type="number" step="0.5" data-wp="${i}" data-k="speed" value="${+w.speed}"></label>
         <span class="ops">
@@ -1723,9 +2011,11 @@
   });
 
   function renderFaults() {
+    const team = isTeam(plan);
     $("faultList").innerHTML = plan.faults.map((f, i) => `
-      <li>
+      <li class="${team ? "team" : ""}">
         <select class="ftype" data-ftype="${i}" aria-label="Fault ${i + 1} type">${FAULTS.map(([k, l]) => `<option value="${k}"${k === f.type ? " selected" : ""}>${l}</option>`).join("")}</select>
+        ${team ? `<select class="fveh" data-fveh="${i}" aria-label="Fault ${i + 1} aircraft">${plan.team.vehicles.map((v, k) => `<option value="${k + 1}"${k + 1 === (f.vehicle || 1) ? " selected" : ""}>${esc(v.name)}</option>`).join("")}</select>` : ""}
         <label>Starts at (s)<input type="number" min="0" step="5" data-fault="${i}" data-k="start" value="${+f.start}"></label>
         <label>Lasts (s)<input type="number" min="0" step="5" data-fault="${i}" data-k="duration" value="${+f.duration}"></label>
         <button class="btn icon" type="button" data-fdel="${i}" aria-label="Remove fault ${i + 1}">✕</button>
@@ -1734,7 +2024,7 @@
   $("faultAdd").addEventListener("click", (e) => {
     const b = e.target.closest("[data-add]");
     if (!b) return;
-    plan.faults.push({ type: b.dataset.add, start: 60, duration: b.dataset.add === "gpsLoss" ? 20 : 0 });
+    plan.faults.push({ type: b.dataset.add, start: 60, duration: b.dataset.add === "gpsLoss" ? 20 : 0, vehicle: 1 });
     renderFaults(); planChanged(false);
   });
   $("faultList").addEventListener("click", (e) => {
@@ -1923,18 +2213,28 @@
 
   function planChanged(full) {
     $("planErr").textContent = "";
+    // Moving or turning the launch point moves the whole team's launch line.
+    if (isTeam(plan) && teamSignature() !== teamSig) layoutTeam(plan.team.vehicles.length);
     const d = planDistance();
     let est = 0, e = plan.start.e, n = plan.start.n;
     for (const w of plan.waypoints) { est += Math.hypot(w.e - e, w.n - n) / Math.max(w.speed, 1); e = w.e; n = w.n; }
     const turnR = (plan.start.speed ** 2) / (9.80665 * Math.tan((plan.aircraft.maxBankDeg * Math.PI) / 180));
-    $("planStats").innerHTML = [
+    const tm = isTeam(plan) ? plan.team : null;
+    $("planStats").innerHTML = (tm ? [
+      ["Targets", plan.waypoints.length],
+      ["Aircraft", tm.vehicles.length],
+      ["Radio loss", `${Math.round(tm.comms.dropRate * 100)}%`],
+      ["Traffic avoidance", tm.separation.enabled ? `On, ${tm.separation.minDistance} m` : "Off"],
+      ["Wind", plan.wind.speed ? `${plan.wind.speed} m/s from ${Math.round(plan.wind.fromDeg)}°${plan.environment.gustSigma ? ", gusty" : ""}` : plan.environment.gustSigma ? "Gusty" : "Calm"],
+      ["Faults", plan.faults.length ? `${plan.faults.length} scheduled` : "None"],
+    ] : [
       ["Waypoints", plan.waypoints.length],
       ["Route length", fmtDist(d)],
       ["Rough flight time", plan.waypoints.length ? fmtTime(est, false) : "–"],
       ["Min turn radius", `${turnR.toFixed(0)} m`],
       ["Wind", plan.wind.speed ? `${plan.wind.speed} m/s from ${Math.round(plan.wind.fromDeg)}°${plan.environment.gustSigma ? ", gusty" : ""}` : plan.environment.gustSigma ? "Gusty" : "Calm"],
       ["Faults", plan.faults.length ? `${plan.faults.length} scheduled` : "None"],
-    ].map(([l, v]) => `<div class="stat"><small>${l}</small><b>${esc(v)}</b></div>`).join("");
+    ]).map(([l, v]) => `<div class="stat"><small>${l}</small><b>${esc(v)}</b></div>`).join("");
     updateSectionSummaries();
     if (plan.origin && document.activeElement !== $("placeQ")) updateLocationPanel();
     if (full) renderPlanList();
@@ -2000,13 +2300,14 @@
     }
     customCount++;
     replay.name = `${plan.name || "Custom mission"} (run ${customCount})`;
+    prepTeam(replay);
     const prevIndex = run ? runs.indexOf(run) : -1;
     setRuns(runs.concat([replay]), runs.length);
     setMode("replay");
-    if (prevIndex >= 0 && runs[prevIndex].name.startsWith(plan.name)) setGhost(String(prevIndex));
+    if (!replay.team && prevIndex >= 0 && !runs[prevIndex].team && runs[prevIndex].name.startsWith(plan.name)) setGhost(String(prevIndex));
     t = 0; playing = true; lastTick = performance.now(); updatePlayIcon();
-    const res = replay.result;
-    toast(res.complete ? `Mission complete in ${fmtTime(res.time, false)}.` : `${res.outcomeText} at ${fmtTime(res.time, false)}.`);
+    const res = replay.team ? replay.team.result : replay.result;
+    toast(replay.team ? `${res.outcomeText}.` : res.complete ? `Mission complete in ${fmtTime(res.time, false)}.` : `${res.outcomeText} at ${fmtTime(res.time, false)}.`);
   }
 
   $("editRunBtn").addEventListener("click", () => {
@@ -2210,6 +2511,14 @@
     if (mcJob) return;
     let base;
     try { base = Sim.normalizeMission(plan); } catch (e) { toast(`The planned mission isn't valid: ${e.message}`); return; }
+    if (isTeam(base)) {
+      // Monte Carlo flies one aircraft: the team's first, with its failures.
+      const v = base.team.vehicles[0];
+      base.start = { e: v.e, n: v.n, alt: v.alt, headingDeg: v.headingDeg, speed: v.speed };
+      base.faults = base.faults.filter((f) => (f.vehicle || 1) === 1);
+      base.team = null;
+      toast("Monte Carlo flies one aircraft, so this uses UAV-1 flying every target in order.");
+    }
     const n = +$("mcRuns").value, seed = Math.max(0, Math.floor(+$("mcSeed").value || 0)) >>> 0;
     const dispersions = Object.assign({}, Sim.DEFAULT_DISPERSIONS, { faultProbability: $("mcFaults").checked ? Sim.DEFAULT_DISPERSIONS.faultProbability : 0 });
     const rows = [];
@@ -2316,6 +2625,7 @@
   window.lettuceView = {
     toScreen: (e, n) => { const r = map.getBoundingClientRect(), [x, y] = toScreen(e, n); return [r.left + x, r.top + y]; },
     at: (time) => (run ? sample(run, F, Math.min(time, duration())) : null),
+    seek: (time) => { if (!run) return; t = Math.max(0, Math.min(time, duration())); playing = false; updatePlayIcon(); render(); },
   };
 
   // ================================================================ boot

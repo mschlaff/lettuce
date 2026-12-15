@@ -30,19 +30,12 @@ void ReplayRecorder::onFrame(const Frame& f) {
     }
 }
 
-void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
-                           const SimResult& result) const {
-    const std::string& name = mission.name;
-    const std::vector<Waypoint>& wps = mission.waypoints;
+namespace {
+
+void writeConfig(std::ostream& out, const MissionSpec& mission) {
     const Vec3 wind = mission.windVector();
     const SimConfig& cfg = mission.sim;
     const AircraftParams& params = mission.aircraft;
-    const std::vector<SimEvent>& events = result.events;
-
-    out << std::fixed;
-    out << "{\n";
-    out << "  \"format\": \"lettuce/replay@1\",\n";
-    out << "  \"name\": \"" << jsonEscape(name) << "\",\n";
     out << std::setprecision(4);
     out << "  \"config\": {\"physicsHz\": " << 1.0 / cfg.physicsDt
         << ", \"controlHz\": " << 1.0 / (cfg.physicsDt * cfg.controlDivider)
@@ -53,43 +46,50 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
         << ", \"sensors\": " << (cfg.sensors.enabled ? "true" : "false")
         << ", \"pathFollowing\": " << (mission.guidance.pathFollowing ? "true" : "false")
         << ", \"gustSigma\": " << cfg.environment.gustSigma << "},\n";
+}
 
+void writeResult(std::ostream& out, const SimResult& result) {
     out << std::setprecision(2);
-    out << "  \"result\": {\"complete\": " << (result.missionComplete ? "true" : "false")
+    out << "{\"complete\": " << (result.missionComplete ? "true" : "false")
         << ", \"outcome\": \"" << outcomeName(result.outcome) << "\""
         << ", \"outcomeText\": \"" << jsonEscape(result.outcomeText) << "\""
         << ", \"time\": " << result.time << ", \"waypointsReached\": " << result.waypointsReached
         << ", \"minAltitude\": " << result.minAltitude << ", \"maxBankDeg\": " << result.maxBankDeg
         << ", \"maxEstError\": " << result.maxEstError << ", \"maxCrossTrack\": " << result.maxCrossTrack
         << ", \"rmsCrossTrack\": " << result.rmsCrossTrack
-        << ", \"navCoverage\": " << std::setprecision(4) << result.navCoverage() << std::setprecision(2)
-        << "},\n";
+        << ", \"navCoverage\": " << std::setprecision(4) << result.navCoverage() << std::setprecision(2) << "}";
+}
 
-    out << "  \"mission\": " << missionToJson(mission, 0) << ",\n";
-
+void writeWaypoints(std::ostream& out, const std::vector<Waypoint>& wps) {
     out << "  \"waypoints\": [";
     for (std::size_t i = 0; i < wps.size(); ++i) {
         out << (i ? ", " : "") << "{\"e\": " << wps[i].pos.x << ", \"n\": " << wps[i].pos.y
             << ", \"alt\": " << wps[i].pos.z << ", \"speed\": " << wps[i].airspeed << "}";
     }
     out << "],\n";
+}
 
-    out << "  \"events\": [";
+void writeEvents(std::ostream& out, const std::vector<SimEvent>& events) {
+    out << "[";
     for (std::size_t i = 0; i < events.size(); ++i) {
-        out << (i ? ", " : "") << "{\"t\": " << events[i].time << ", \"kind\": \""
-            << events[i].kind << "\", \"text\": \"" << jsonEscape(events[i].text) << "\"}";
+        out << (i ? ", " : "") << "{\"t\": " << events[i].time << ", \"kind\": \"" << events[i].kind
+            << "\", \"text\": \"" << jsonEscape(events[i].text) << "\"}";
     }
-    out << "],\n";
+    out << "]";
+}
 
-    out << "  \"fields\": [\"t\", \"e\", \"n\", \"alt\", \"speed\", \"heading\", \"bank\", "
-           "\"gamma\", \"throttle\", \"tgtHeading\", \"tgtAlt\", \"tgtSpeed\", \"wp\", "
-           "\"estE\", \"estN\", \"estAlt\", \"sigE\", \"sigN\", \"corr\", \"windE\", \"windN\", "
-           "\"trueWindE\", \"trueWindN\", \"mode\", \"gps\", \"link\", \"engine\"],\n";
-    out << "  \"frames\": [\n";
-    for (std::size_t i = 0; i < frames_.size(); ++i) {
-        const Frame& f = frames_[i];
+const char* kFields =
+    "\"t\", \"e\", \"n\", \"alt\", \"speed\", \"heading\", \"bank\", "
+    "\"gamma\", \"throttle\", \"tgtHeading\", \"tgtAlt\", \"tgtSpeed\", \"wp\", "
+    "\"estE\", \"estN\", \"estAlt\", \"sigE\", \"sigN\", \"corr\", \"windE\", \"windN\", "
+    "\"trueWindE\", \"trueWindN\", \"mode\", \"gps\", \"link\", \"engine\"";
+
+void writeFrames(std::ostream& out, const std::vector<Frame>& frames, bool team, const char* indent) {
+    out << "[\n";
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        const Frame& f = frames[i];
         const AircraftState& s = f.state;
-        out << "    [" << std::setprecision(2) << f.time << ',' << s.pos.x << ',' << s.pos.y << ','
+        out << indent << "[" << std::setprecision(2) << f.time << ',' << s.pos.x << ',' << s.pos.y << ','
             << s.pos.z << ',' << s.airspeed << ',' << rad2deg(s.heading) << ','
             << rad2deg(s.bank) << ',' << rad2deg(s.gamma) << ',' << std::setprecision(3)
             << f.inputs.throttle << ',' << std::setprecision(2) << rad2deg(f.targets.heading)
@@ -98,8 +98,71 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
             << ',' << f.nav.sigN << ',' << std::setprecision(3) << f.nav.corrEN << std::setprecision(2)
             << ',' << f.nav.windE << ',' << f.nav.windN << ',' << f.wind.x << ',' << f.wind.y
             << ',' << static_cast<int>(f.mode) << ',' << (f.gpsOk ? 1 : 0) << ',' << (f.linkOk ? 1 : 0)
-            << ',' << (f.engineOk ? 1 : 0)
-            << ']' << (i + 1 < frames_.size() ? ",\n" : "\n");
+            << ',' << (f.engineOk ? 1 : 0);
+        if (team) out << ',' << f.target << ',' << (f.avoiding ? 1 : 0) << ',' << f.heard;
+        out << ']' << (i + 1 < frames.size() ? ",\n" : "\n");
+    }
+    out << indent << "]";
+}
+
+}  // namespace
+
+void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
+                           const SimResult& result) const {
+    out << std::fixed;
+    out << "{\n";
+    out << "  \"format\": \"lettuce/replay@1\",\n";
+    out << "  \"name\": \"" << jsonEscape(mission.name) << "\",\n";
+    writeConfig(out, mission);
+    out << "  \"result\": ";
+    writeResult(out, result);
+    out << ",\n";
+    out << "  \"mission\": " << missionToJson(mission, 0) << ",\n";
+    writeWaypoints(out, mission.waypoints);
+    out << "  \"events\": ";
+    writeEvents(out, result.events);
+    out << ",\n";
+    out << "  \"fields\": [" << kFields << "],\n";
+    out << "  \"frames\": ";
+    writeFrames(out, frames_, false, "    ");
+    out << "\n}\n";
+}
+
+void writeTeamReplay(std::ostream& out, const MissionSpec& mission, const TeamResult& r,
+                     const std::vector<ReplayRecorder>& recorders) {
+    out << std::fixed;
+    out << "{\n";
+    out << "  \"format\": \"lettuce/replay@1\",\n";
+    out << "  \"kind\": \"team\",\n";
+    out << "  \"name\": \"" << jsonEscape(mission.name) << "\",\n";
+    writeConfig(out, mission);
+    out << std::setprecision(2);
+    out << "  \"result\": {\"complete\": " << (r.allVisited() ? "true" : "false")
+        << ", \"success\": " << (r.success() ? "true" : "false")
+        << ", \"outcome\": \"" << (r.allVisited() ? "complete" : "incomplete") << "\""
+        << ", \"outcomeText\": \"" << jsonEscape(r.outcomeText()) << "\""
+        << ", \"time\": " << r.time << ", \"targets\": " << r.targets << ", \"visited\": " << r.visited
+        << ", \"duplicates\": " << r.duplicates << ", \"allVisitedAt\": " << r.allVisitedAt
+        << ", \"minSeparation\": " << r.minSeparation << ", \"separationLosses\": " << r.separationLosses
+        << ", \"messagesSent\": " << r.messagesSent << ", \"messagesDelivered\": " << r.messagesDelivered
+        << ", \"reallocations\": " << r.reallocations << "},\n";
+    out << "  \"mission\": " << missionToJson(mission, 0) << ",\n";
+    writeWaypoints(out, mission.waypoints);
+    out << "  \"targets\": [";
+    for (std::size_t i = 0; i < r.visitedAt.size(); ++i) {
+        out << (i ? ", " : "") << "{\"visitedAt\": " << r.visitedAt[i] << ", \"by\": " << r.visitedBy[i] << "}";
+    }
+    out << "],\n";
+    out << "  \"fields\": [" << kFields << ", \"target\", \"avoid\", \"heard\"],\n";
+    out << "  \"vehicles\": [\n";
+    for (std::size_t v = 0; v < r.vehicles.size(); ++v) {
+        out << "    {\"name\": \"" << jsonEscape(r.names[v]) << "\", \"result\": ";
+        writeResult(out, r.vehicles[v]);
+        out << ",\n     \"events\": ";
+        writeEvents(out, r.vehicles[v].events);
+        out << ",\n     \"frames\": ";
+        writeFrames(out, recorders[v].frames(), true, "      ");
+        out << "}" << (v + 1 < r.vehicles.size() ? ",\n" : "\n");
     }
     out << "  ]\n}\n";
 }

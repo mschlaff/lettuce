@@ -5,8 +5,12 @@
 //                [--euler] [--wind EAST NORTH] [--gusts SIGMA] [--seed N]
 //                [--no-sensors] [--direct] [--fault TYPE START DURATION]
 //                [--origin LAT LON] [--dump-mission]
+//                [--team N] [--drop P] [--no-separation] [--on V]
 //
 // TYPE is gpsLoss, linkLoss or engineOut; DURATION 0 means until the end.
+// --team N flies the team demo with N aircraft (or use a mission file with
+// a "team" section); --drop sets the chance each radio message is lost;
+// --on V makes the following --fault happen to aircraft V.
 
 #include <cmath>
 #include <cstdlib>
@@ -30,7 +34,8 @@ void usage(const char* argv0) {
               << " [--mission m.json] [--csv out.csv] [--replay out.json]\n"
                  "       [--euler] [--wind EAST NORTH] [--gusts SIGMA] [--seed N]\n"
                  "       [--no-sensors] [--direct] [--fault TYPE START DURATION]\n"
-                 "       [--origin LAT LON] [--dump-mission]\n";
+                 "       [--origin LAT LON] [--dump-mission]\n"
+                 "       [--team N] [--drop P] [--no-separation] [--on V]\n";
 }
 
 }  // namespace
@@ -43,6 +48,9 @@ int main(int argc, char** argv) {
     bool originSet = false;
     double originLat = 0.0, originLon = 0.0;
     std::vector<Fault> extraFaults;
+    int teamSize = 0, faultVehicle = 1;
+    double drop = -1.0;
+    bool noSeparation = false;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--mission") == 0 && i + 1 < argc) {
@@ -79,7 +87,20 @@ int main(int argc, char** argv) {
             }
             f.start = std::atof(argv[++i]);
             f.duration = std::atof(argv[++i]);
+            f.vehicle = faultVehicle;
             extraFaults.push_back(f);
+        } else if (std::strcmp(argv[i], "--team") == 0 && i + 1 < argc) {
+            teamSize = std::atoi(argv[++i]);
+            if (teamSize < 2 || teamSize > 8) {
+                std::cerr << "--team needs 2 to 8 aircraft\n";
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--drop") == 0 && i + 1 < argc) {
+            drop = std::atof(argv[++i]);
+        } else if (std::strcmp(argv[i], "--no-separation") == 0) {
+            noSeparation = true;
+        } else if (std::strcmp(argv[i], "--on") == 0 && i + 1 < argc) {
+            faultVehicle = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--wind") == 0 && i + 2 < argc) {
             windE = std::atof(argv[++i]);
             windN = std::atof(argv[++i]);
@@ -90,7 +111,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    MissionSpec mission = MissionSpec::demo();
+    MissionSpec mission = teamSize ? MissionSpec::teamDemo(teamSize) : MissionSpec::demo();
     if (!missionPath.empty()) {
         std::ifstream in(missionPath);
         if (!in) {
@@ -135,11 +156,26 @@ int main(int argc, char** argv) {
     }
     if (originSet) mission.origin = {true, originLat, originLon, ""};
     if (seed >= 0) mission.sim.sensors.seed = static_cast<std::uint32_t>(seed);
+    if (drop >= 0.0) {
+        mission.team.comms.dropRate = drop;
+        std::ostringstream n;
+        n << mission.name << ", " << std::lround(drop * 100.0) << "% radio loss";
+        mission.name = n.str();
+    }
+    if (noSeparation) {
+        mission.team.separation.enabled = false;
+        mission.name += ", no traffic avoidance";
+    }
     for (const Fault& f : extraFaults) {
+        if (mission.team.active() && (f.vehicle < 1 || f.vehicle > static_cast<int>(mission.team.vehicles.size()))) {
+            std::cerr << "--on must name one of the " << mission.team.vehicles.size() << " aircraft\n";
+            return 1;
+        }
         mission.sim.faults.push_back(f);
         std::ostringstream n;
-        n << mission.name << ", "
-          << (f.type == Fault::Type::GpsLoss ? "GPS loss" : f.type == Fault::Type::LinkLoss ? "lost link" : "engine out")
+        n << mission.name << ", ";
+        if (mission.team.active()) n << mission.team.vehicles[static_cast<std::size_t>(f.vehicle - 1)].name << " ";
+        n << (f.type == Fault::Type::GpsLoss ? "GPS loss" : f.type == Fault::Type::LinkLoss ? "lost link" : "engine out")
           << " at " << f.start << " s";
         if (f.duration > 0.0) n << " for " << f.duration << " s";
         mission.name = n.str();
@@ -148,6 +184,42 @@ int main(int argc, char** argv) {
     if (dump) {
         std::cout << missionToJson(mission) << '\n';
         return 0;
+    }
+
+    if (mission.team.active()) {
+        TeamSimulation team(mission);
+        std::vector<ReplayRecorder> recorders(team.size(), ReplayRecorder(10.0));
+        if (!replayPath.empty()) {
+            for (std::size_t v = 0; v < team.size(); ++v) {
+                team.setObserver(v, [&recorders, v](const Frame& f) { recorders[v].onFrame(f); });
+            }
+        }
+        const TeamResult r = team.run();
+        if (!replayPath.empty()) {
+            std::ofstream out(replayPath);
+            if (!out) {
+                std::cerr << "could not open " << replayPath << '\n';
+                return 1;
+            }
+            writeTeamReplay(out, mission, r, recorders);
+        }
+        std::cout << std::fixed << std::setprecision(1) << mission.name << ": "
+                  << (r.success() ? "COMPLETE" : "INCOMPLETE") << " (" << r.outcomeText() << ")\n";
+        for (std::size_t v = 0; v < r.vehicles.size(); ++v) {
+            int mine = 0;
+            for (int by : r.visitedBy) mine += by == static_cast<int>(v);
+            std::cout << "  " << std::left << std::setw(10) << r.names[v] << std::right << mine << " targets, "
+                      << r.vehicles[v].outcomeText << " at " << r.vehicles[v].time << " s\n";
+        }
+        const double delivered = r.messagesSent ? 100.0 * static_cast<double>(r.messagesDelivered) / static_cast<double>(r.messagesSent) : 100.0;
+        std::cout << "  duplicate visits:  " << r.duplicates << '\n'
+                  << "  taken over:        " << r.reallocations << " targets\n"
+                  << "  closest approach:  " << r.minSeparation << " m (" << r.separationLosses
+                  << " separation losses under " << mission.team.separation.minDistance << " m)\n"
+                  << "  radio:             " << r.messagesDelivered << " of " << r.messagesSent << " messages delivered ("
+                  << delivered << "%)\n";
+        if (!replayPath.empty()) std::cout << "  replay written to: " << replayPath << '\n';
+        return r.success() ? 0 : 2;
     }
 
     Simulation sim = buildSimulation(mission);

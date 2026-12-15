@@ -32,6 +32,39 @@ struct GeoOrigin {
     void toGeo(double east, double north, double& latDeg, double& lonDeg) const;
 };
 
+// Team missions (see team.hpp): with two or more vehicles, the mission's
+// waypoints become targets that the team shares out, and each vehicle
+// launches from its own point and returns there when done.
+struct TeamVehicle {
+    std::string name;
+    Vec3 start{0.0, 0.0, 100.0};
+    double headingDeg = 0.0;
+    double speed = 30.0;
+};
+
+struct CommsConfig {
+    double rateHz = 2.0;      // broadcasts per second, per aircraft
+    double range = 5000.0;    // m, beyond this nothing gets through
+    double dropRate = 0.1;    // chance each message to each teammate is lost
+    double lostAfter = 5.0;   // s of silence before a teammate counts as gone
+};
+
+struct SeparationConfig {
+    bool enabled = true;
+    double minDistance = 120.0;    // m, horizontal
+    double verticalBuffer = 30.0;  // m, aircraft further apart than this vertically don't conflict
+    double lookahead = 20.0;       // s
+    double turnDeg = 45.0;         // course offset when giving way
+};
+
+struct TeamSpec {
+    std::vector<TeamVehicle> vehicles;
+    CommsConfig comms;
+    SeparationConfig separation;
+    double reallocateAfter = 2.0;  // s a target can go uncovered before it is re-auctioned
+    bool active() const { return vehicles.size() >= 2; }
+};
+
 struct MissionSpec {
     std::string name = "Survey box";
     GeoOrigin origin;
@@ -58,13 +91,16 @@ struct MissionSpec {
     FailsafeConfig failsafe;
     SimConfig sim;   // includes sensors, environment (gusts) and faults
 
-    std::vector<Waypoint> waypoints;
+    std::vector<Waypoint> waypoints;   // in a team mission: the targets, in no particular order
+    TeamSpec team;
 
     // Wind as an ENU vector (the direction the air moves toward).
     Vec3 windVector() const;
 
     // The built-in survey box demo.
     static MissionSpec demo();
+    // A team of `n` aircraft (2-8) sharing eight survey targets.
+    static MissionSpec teamDemo(int n = 3);
 };
 
 // Throws std::runtime_error with a readable message on bad input.

@@ -1,0 +1,214 @@
+{
+  "format": "lettuce/mission@1",
+  "name": "Crowded team: five aircraft, engine failure, 39% radio loss",
+  "origin": {
+    "lat": 34.921944,
+    "lon": -117.8275,
+    "name": "Rogers Dry Lake, California"
+  },
+  "start": {
+    "e": 0,
+    "n": 0,
+    "alt": 100,
+    "headingDeg": 0,
+    "speed": 30
+  },
+  "wind": {
+    "speed": 4.541166835,
+    "fromDeg": 95.21863071
+  },
+  "aircraft": {
+    "massKg": 12,
+    "maxThrustN": 60,
+    "dragCoeff": 0.03,
+    "tauBank": 0.5,
+    "tauGamma": 1,
+    "maxBankDeg": 35,
+    "maxGammaDeg": 15,
+    "minAirspeed": 15
+  },
+  "autopilot": {
+    "heading": {
+      "kp": 1.2,
+      "ki": 0,
+      "kd": 0
+    },
+    "altitude": {
+      "kp": 0.012,
+      "ki": 0.001,
+      "kd": 0
+    },
+    "airspeed": {
+      "kp": 0.08,
+      "ki": 0.04,
+      "kd": 0
+    },
+    "throttleFeedForward": true
+  },
+  "sim": {
+    "integrator": "RK4",
+    "physicsHz": 100,
+    "controlDivider": 2,
+    "maxTime": 600,
+    "acceptanceRadius": 60
+  },
+  "guidance": {
+    "pathFollowing": true,
+    "pathGain": 0.015,
+    "approachDeg": 60,
+    "loiterRadius": 200
+  },
+  "sensors": {
+    "enabled": true,
+    "seed": 3006750141,
+    "gpsHz": 5,
+    "gpsPosSigma": 1.5,
+    "gpsAltSigma": 3,
+    "gpsVelSigma": 0.15,
+    "headingSigmaDeg": 1,
+    "headingBiasDeg": 3,
+    "airspeedSigma": 0.4,
+    "baroSigma": 0.5,
+    "baroBias": 4,
+    "attitudeSigmaDeg": 0.3
+  },
+  "environment": {
+    "gustSigma": 0,
+    "gustTau": 3
+  },
+  "failsafe": {
+    "gpsHoldAfter": 3,
+    "gpsRtlAfter": 30,
+    "linkRtlAfter": 10,
+    "rtlAltitude": 120,
+    "glideSpeed": 20
+  },
+  "faults": [
+    {
+      "type": "engineOut",
+      "start": 42.88393592,
+      "duration": 0,
+      "vehicle": 4
+    }
+  ],
+  "waypoints": [
+    {
+      "e": 58.04479709,
+      "n": -934.4744937,
+      "alt": 130,
+      "speed": 30
+    },
+    {
+      "e": -381.2223927,
+      "n": 484.7342304,
+      "alt": 110,
+      "speed": 30
+    },
+    {
+      "e": -1143.194149,
+      "n": 236.1896231,
+      "alt": 130,
+      "speed": 30
+    },
+    {
+      "e": 28.60603994,
+      "n": 381.5379071,
+      "alt": 110,
+      "speed": 30
+    },
+    {
+      "e": 175.8154423,
+      "n": -25.41601891,
+      "alt": 130,
+      "speed": 30
+    },
+    {
+      "e": 3.32776783,
+      "n": 279.5203906,
+      "alt": 110,
+      "speed": 30
+    },
+    {
+      "e": -305.3374465,
+      "n": -945.0510333,
+      "alt": 130,
+      "speed": 30
+    },
+    {
+      "e": 335.8351956,
+      "n": 450.8602808,
+      "alt": 110,
+      "speed": 30
+    },
+    {
+      "e": 640.4557354,
+      "n": -150.8167687,
+      "alt": 130,
+      "speed": 30
+    },
+    {
+      "e": -6.408772152,
+      "n": 1155.437959,
+      "alt": 130,
+      "speed": 30
+    }
+  ],
+  "team": {
+    "vehicles": [
+      {
+        "name": "UAV-1",
+        "e": 377.7996914,
+        "n": -565.1384225,
+        "alt": 120,
+        "headingDeg": 174.5786794,
+        "speed": 30
+      },
+      {
+        "name": "UAV-2",
+        "e": -133.4868244,
+        "n": 599.2690196,
+        "alt": 100,
+        "headingDeg": 44.96392014,
+        "speed": 30
+      },
+      {
+        "name": "UAV-3",
+        "e": 391.9091983,
+        "n": 106.9232242,
+        "alt": 120,
+        "headingDeg": 334.7420003,
+        "speed": 30
+      },
+      {
+        "name": "UAV-4",
+        "e": -556.5726331,
+        "n": -417.3455181,
+        "alt": 110,
+        "headingDeg": 224.1322076,
+        "speed": 30
+      },
+      {
+        "name": "UAV-5",
+        "e": -0.3114919411,
+        "n": -150.2403726,
+        "alt": 120,
+        "headingDeg": 11.46800052,
+        "speed": 30
+      }
+    ],
+    "comms": {
+      "rateHz": 2,
+      "range": 5000,
+      "dropRate": 0.3851797845,
+      "lostAfter": 5
+    },
+    "separation": {
+      "enabled": true,
+      "minDistance": 120,
+      "verticalBuffer": 30,
+      "lookahead": 20,
+      "turnDeg": 45
+    },
+    "reallocateAfter": 2
+  }
+}

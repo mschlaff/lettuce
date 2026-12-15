@@ -1,5 +1,6 @@
 // Minimal self-contained test runner (no external dependencies).
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <iostream>
@@ -14,6 +15,7 @@
 #include "lettuce/montecarlo.hpp"
 #include "lettuce/replay.hpp"
 #include "lettuce/sim.hpp"
+#include "lettuce/team.hpp"
 
 using namespace lettuce;
 
@@ -729,6 +731,218 @@ TEST(built_mission_flies_like_hand_built_sim) {
     const SimResult ra = a.run(), rb = b.run();
     CHECK(ra.missionComplete && rb.missionComplete);
     CHECK_NEAR(ra.time, rb.time, 1e-9);
+}
+
+
+// ---------- team ----------
+
+TEST(rtl_that_starts_near_home_still_ends) {
+    // Lost link right next to the launch point: the aircraft can't turn
+    // tightly enough to pass within the acceptance radius, so arrival also
+    // counts once it is past home along the return line.
+    MissionSpec m = MissionSpec::demo();
+    m.waypoints = {{{0.0, 1500.0, 120.0}, 30.0}, {{0.0, 0.0, 120.0}, 30.0}, {{0.0, 3000.0, 120.0}, 30.0}};
+    m.sim.faults.push_back({Fault::Type::LinkLoss, 95.0, 0.0});
+    const SimResult r = buildSimulation(m).run();
+    CHECK(r.outcome == Outcome::ReturnedToLaunch);
+    CHECK(r.time < 200.0);
+}
+
+TEST(engine_restart_ends_the_glide_and_returns_home) {
+    MissionSpec m = MissionSpec::demo();
+    m.sim.faults.push_back({Fault::Type::EngineOut, 60.0, 10.0});
+    const SimResult r = buildSimulation(m).run();
+    CHECK(r.outcome == Outcome::ReturnedToLaunch);
+    bool restored = false;
+    for (const SimEvent& e : r.events) restored = restored || e.text == "Engine restored: returning to launch";
+    CHECK(restored);
+}
+
+TEST(auction_shares_targets_by_shortest_resulting_route) {
+    // Two bidders at opposite ends; each target goes to the near one.
+    std::vector<Vec3> tp = {{-900, 100, 0}, {900, 100, 0}, {-1000, 600, 0}, {1000, 600, 0}};
+    std::vector<Bidder> b = {{{-1000, 0, 0}, {-1000, 0, 0}, {}}, {{1000, 0, 0}, {1000, 0, 0}, {}}};
+    auctionTasks(b, {0, 1, 2, 3}, tp);
+    CHECK(b[0].plan.size() == 2 && b[1].plan.size() == 2);
+    for (int t : b[0].plan) CHECK(tp[static_cast<std::size_t>(t)].x < 0.0);
+    for (int t : b[1].plan) CHECK(tp[static_cast<std::size_t>(t)].x > 0.0);
+    // Load balancing: four far targets in a line ahead of two aircraft
+    // side by side go two each, not all to the first aircraft.
+    std::vector<Vec3> far = {{0, 3000, 0}, {200, 3000, 0}, {400, 3000, 0}, {600, 3000, 0}};
+    std::vector<Bidder> pair = {{{0, 0, 0}, {0, 0, 0}, {}}, {{600, 0, 0}, {600, 0, 0}, {}}};
+    auctionTasks(pair, {0, 1, 2, 3}, far);
+    CHECK(pair[0].plan.size() == 2 && pair[1].plan.size() == 2);
+}
+
+TEST(team_demo_shares_the_targets_and_completes) {
+    const MissionSpec m = MissionSpec::teamDemo(3);
+    const TeamResult r = TeamSimulation(m).run();
+    CHECK(r.success());
+    CHECK(r.visited == 8 && r.duplicates == 0);
+    CHECK(r.separationLosses == 0);
+    for (int v = 0; v < 3; ++v) CHECK(std::count(r.visitedBy.begin(), r.visitedBy.end(), v) >= 2);
+    // Faster than one aircraft flying all eight.
+    MissionSpec solo = MissionSpec::teamDemo(2);
+    solo.team.vehicles.resize(1);
+    solo.team.vehicles.push_back(solo.team.vehicles[0]);
+    solo.team.vehicles[1].start = {5000, -5000, 100};   // too far away to win anything
+    const TeamResult rs = TeamSimulation(solo).run();
+    CHECK(rs.success());
+    CHECK(r.allVisitedAt < 0.7 * rs.allVisitedAt);
+}
+
+TEST(team_takes_over_targets_when_an_aircraft_drops_out) {
+    for (Fault::Type type : {Fault::Type::EngineOut, Fault::Type::LinkLoss}) {
+        MissionSpec m = MissionSpec::teamDemo(3);
+        Fault f{type, 40.0, 0.0};
+        f.vehicle = 2;
+        m.sim.faults.push_back(f);
+        const TeamResult r = TeamSimulation(m).run();
+        CHECK(r.allVisited());
+        CHECK(r.reallocations > 0);
+        CHECK(std::count(r.visitedBy.begin(), r.visitedBy.end(), 1) < 3);  // UAV-2 didn't finish its share
+    }
+}
+
+TEST(team_copes_with_heavy_radio_loss) {
+    MissionSpec m = MissionSpec::teamDemo(4);
+    m.team.comms.dropRate = 0.7;
+    Fault f{Fault::Type::EngineOut, 50.0, 0.0};
+    f.vehicle = 1;
+    m.sim.faults.push_back(f);
+    const TeamResult r = TeamSimulation(m).run();
+    CHECK(r.allVisited());
+    CHECK(r.messagesDelivered < r.messagesSent / 2);
+}
+
+TEST(idle_aircraft_stand_by_until_the_team_is_done) {
+    MissionSpec m = MissionSpec::teamDemo(2);
+    m.waypoints.resize(1);   // one target, two aircraft
+    const TeamResult r = TeamSimulation(m).run();
+    CHECK(r.success());
+    // The idle one waited in the air for the target to be visited before landing.
+    CHECK(r.vehicles[0].time >= r.allVisitedAt - 1e-9 && r.vehicles[1].time >= r.allVisitedAt - 1e-9);
+}
+
+MissionSpec randomTeam(Rng& rng) {
+    MissionSpec m = MissionSpec::teamDemo(2);
+    m.team.vehicles.clear();
+    const int nv = 3 + static_cast<int>(rng.uniform() * 4.0);
+    while (static_cast<int>(m.team.vehicles.size()) < nv) {
+        const double e = -700.0 + 1400.0 * rng.uniform(), n = -700.0 + 1400.0 * rng.uniform();
+        const double heading = 360.0 * rng.uniform(), alt = 100.0 + 10.0 * std::floor(3.0 * rng.uniform());
+        bool clear = true;
+        for (const TeamVehicle& v : m.team.vehicles) clear = clear && std::hypot(v.start.x - e, v.start.y - n) >= 250.0;
+        if (!clear) continue;
+        TeamVehicle v;
+        v.name = "UAV-" + std::to_string(m.team.vehicles.size() + 1);
+        v.start = {e, n, alt};
+        v.headingDeg = heading;
+        m.team.vehicles.push_back(v);
+    }
+    m.waypoints.clear();
+    const int nt = 4 + static_cast<int>(rng.uniform() * 7.0);
+    for (int i = 0; i < nt; ++i) {
+        m.waypoints.push_back({{-1200.0 + 2400.0 * rng.uniform(), -1200.0 + 2400.0 * rng.uniform(),
+                                110.0 + 10.0 * std::floor(3.0 * rng.uniform())}, 30.0});
+    }
+    m.windSpeed = 8.0 * rng.uniform();
+    m.windFromDeg = 360.0 * rng.uniform();
+    m.team.comms.dropRate = 0.6 * rng.uniform();
+    m.sim.sensors.seed = rng.nextU32();
+    if (rng.uniform() < 0.5) {
+        const Fault::Type types[] = {Fault::Type::GpsLoss, Fault::Type::LinkLoss, Fault::Type::EngineOut};
+        Fault f{types[static_cast<int>(rng.uniform() * 3.0)], 10.0 + 70.0 * rng.uniform(), rng.uniform() < 0.5 ? 0.0 : 30.0};
+        f.vehicle = 1 + static_cast<int>(rng.uniform() * nv);
+        m.sim.faults.push_back(f);
+    }
+    return m;
+}
+
+TEST(crowded_random_teams_finish_and_keep_apart) {
+    // Small area, 3-6 aircraft, heavy radio loss, failures: every run must
+    // visit every target safely, and traffic avoidance must beat none.
+    Rng rng(2024);
+    int lossesWith = 0, lossesWithout = 0;
+    double closestWith = 1e9, closestWithout = 1e9;
+    for (int i = 0; i < 80; ++i) {
+        MissionSpec m = randomTeam(rng);
+        const TeamResult with = TeamSimulation(m).run();
+        m.team.separation.enabled = false;
+        const TeamResult without = TeamSimulation(m).run();
+        CHECK(with.success());
+        lossesWith += with.separationLosses;
+        lossesWithout += without.separationLosses;
+        closestWith = std::min(closestWith, with.minSeparation);
+        closestWithout = std::min(closestWithout, without.minSeparation);
+    }
+    std::cout << "  separation losses " << lossesWith << " with avoidance, " << lossesWithout << " without; closest "
+              << closestWith << " m vs " << closestWithout << " m\n";
+    CHECK(lossesWith < lossesWithout);
+    CHECK(closestWith > 30.0);
+}
+
+TEST(four_way_crossing_needs_traffic_avoidance) {
+    // Four aircraft on the compass points, targets 60 m short of the middle:
+    // the auction can't separate them, so traffic avoidance has to.
+    MissionSpec m = MissionSpec::teamDemo(4);
+    const double pts[4][3] = {{-2000, 0, 90}, {0, 2000, 180}, {2000, 0, 270}, {0, -2000, 0}};
+    m.waypoints.clear();
+    for (int i = 0; i < 4; ++i) {
+        m.team.vehicles[static_cast<std::size_t>(i)].start = {pts[i][0], pts[i][1], 120.0};
+        m.team.vehicles[static_cast<std::size_t>(i)].headingDeg = pts[i][2];
+        m.waypoints.push_back({{pts[i][0] * 0.03, pts[i][1] * 0.03, 120.0}, 30.0});
+    }
+    const TeamResult with = TeamSimulation(m).run();
+    m.team.separation.enabled = false;
+    const TeamResult without = TeamSimulation(m).run();
+    CHECK(with.success() && without.success());
+    CHECK(without.minSeparation < 30.0);
+    CHECK(with.minSeparation > 100.0);
+    CHECK(with.separationLosses == 0);
+}
+
+TEST(team_mission_round_trips_through_json) {
+    MissionSpec m = MissionSpec::teamDemo(3);
+    m.team.comms.dropRate = 0.25;
+    m.team.separation.minDistance = 150.0;
+    Fault f{Fault::Type::GpsLoss, 30.0, 10.0};
+    f.vehicle = 3;
+    m.sim.faults.push_back(f);
+    const MissionSpec back = parseMission(missionToJson(m));
+    CHECK(back.team.vehicles.size() == 3 && back.team.vehicles[2].name == "UAV-3");
+    CHECK_NEAR(back.team.vehicles[2].start.x, 500.0, 1e-9);
+    CHECK_NEAR(back.team.comms.dropRate, 0.25, 1e-12);
+    CHECK_NEAR(back.team.separation.minDistance, 150.0, 1e-12);
+    CHECK(back.sim.faults.size() == 1 && back.sim.faults[0].vehicle == 3);
+    const TeamResult a = TeamSimulation(m).run(), b = TeamSimulation(back).run();
+    CHECK(a.time == b.time && a.messagesDelivered == b.messagesDelivered);
+    bool threw = false;
+    try {
+        MissionSpec bad = m;
+        bad.sim.faults[0].vehicle = 9;
+        parseMission(missionToJson(bad));
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+TEST(team_replay_has_one_recording_per_aircraft) {
+    const MissionSpec m = MissionSpec::teamDemo(2);
+    TeamSimulation team(m);
+    std::vector<ReplayRecorder> rec(2, ReplayRecorder(2.0));
+    for (std::size_t v = 0; v < 2; ++v) team.setObserver(v, [&rec, v](const Frame& f) { rec[v].onFrame(f); });
+    const TeamResult r = team.run();
+    std::ostringstream out;
+    writeTeamReplay(out, m, r, rec);
+    const JsonValue j = parseJson(out.str());
+    CHECK(j.string("kind", "") == "team");
+    const JsonValue* vs = j.get("vehicles");
+    CHECK(vs && vs->isArray() && vs->arr.size() == 2);
+    const JsonValue* fields = j.get("fields");
+    CHECK(fields && fields->arr.size() == 30);
+    CHECK(vs->arr[0].get("frames")->arr[3].arr.size() == 30);
 }
 
 }  // namespace

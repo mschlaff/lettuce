@@ -45,6 +45,25 @@ done
 "$BIN" --mission "$DIR/noff.json" --replay "$DIR/noff_r.json" > /dev/null
 node "$(dirname "$0")/parity.js" "$DIR/noff.json" "$DIR/noff_r.json" || failed=$((failed + 1))
 
+# Team missions: every aircraft, plus the shared result.
+team_scenarios=(
+  "--team 3"
+  "--team 3 --drop 0.5"
+  "--team 4 --on 2 --fault engineOut 60 0"
+  "--team 4 --on 1 --fault linkLoss 50 0 --wind 5 2"
+  "--team 5 --gusts 1.5 --on 3 --fault gpsLoss 40 20"
+)
+for args in "${team_scenarios[@]}"; do
+  i=$((i + 1))
+  # shellcheck disable=SC2086
+  "$BIN" $args --dump-mission > "$DIR/t$i.json"
+  "$BIN" --mission "$DIR/t$i.json" --replay "$DIR/tr$i.json" > /dev/null || [ $? -eq 2 ]
+  node "$(dirname "$0")/team_parity.js" "$DIR/t$i.json" "$DIR/tr$i.json" || failed=$((failed + 1))
+done
+i=$((i + 1))
+"$BIN" --mission "$(dirname "$0")/../examples/crowded-team.json" --replay "$DIR/crowd.json" > /dev/null || [ $? -eq 2 ]
+node "$(dirname "$0")/team_parity.js" "$(dirname "$0")/../examples/crowded-team.json" "$DIR/crowd.json" || failed=$((failed + 1))
+
 echo
 if [ "$failed" -ne 0 ]; then
   echo "$failed scenario(s) differ between the C++ and browser engines"

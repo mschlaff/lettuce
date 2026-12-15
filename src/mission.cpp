@@ -43,6 +43,25 @@ MissionSpec MissionSpec::demo() {
     return m;
 }
 
+MissionSpec MissionSpec::teamDemo(int n) {
+    MissionSpec m = demo();
+    m.name = "Team survey";
+    m.startPos = {0.0, 0.0, 100.0};
+    m.waypoints = {
+        {{-600.0, 1400.0, 120.0}, 30.0}, {{300.0, 2300.0, 120.0}, 30.0},  {{1500.0, 2600.0, 130.0}, 30.0},
+        {{2400.0, 1800.0, 130.0}, 30.0}, {{1700.0, 1000.0, 120.0}, 30.0}, {{2600.0, 300.0, 120.0}, 30.0},
+        {{900.0, 1700.0, 120.0}, 30.0},  {{-300.0, 2700.0, 130.0}, 30.0},
+    };
+    for (int i = 0; i < n; ++i) {
+        TeamVehicle v;
+        v.name = "UAV-" + std::to_string(i + 1);
+        v.start = {250.0 * i, 0.0, 100.0};
+        v.headingDeg = 0.0;
+        m.team.vehicles.push_back(v);
+    }
+    return m;
+}
+
 namespace {
 
 const JsonValue& section(const JsonValue& root, const char* key) {
@@ -196,6 +215,7 @@ MissionSpec parseMission(const std::string& text) {
             else require(false, "fault type must be \"gpsLoss\", \"linkLoss\" or \"engineOut\"");
             fault.start = v.number("start", 0.0);
             fault.duration = v.number("duration", 0.0);
+            fault.vehicle = static_cast<int>(v.number("vehicle", 1.0));
             require(fault.start >= 0.0 && fault.duration >= 0.0, "fault start and duration can't be negative");
             m.sim.faults.push_back(fault);
         }
@@ -206,6 +226,53 @@ MissionSpec parseMission(const std::string& text) {
     for (const JsonValue& w : wps->arr) {
         require(w.isObject(), "each waypoint must be an object");
         m.waypoints.push_back({readPoint(w, 100.0), w.number("speed", 30.0)});
+    }
+
+    if (const JsonValue* tv = root.get("team"); tv && tv->type != JsonValue::Type::Null) {
+        require(tv->isObject(), "\"team\" must be an object");
+        TeamSpec& t = m.team;
+        if (const JsonValue* vs = tv->get("vehicles")) {
+            require(vs->isArray(), "team \"vehicles\" must be an array");
+            for (const JsonValue& v : vs->arr) {
+                require(v.isObject(), "each team vehicle must be an object");
+                TeamVehicle tvh;
+                tvh.name = v.string("name", "UAV-" + std::to_string(t.vehicles.size() + 1));
+                tvh.start = readPoint(v, 100.0);
+                tvh.headingDeg = v.number("headingDeg", 0.0);
+                tvh.speed = v.number("speed", 30.0);
+                require(tvh.speed >= p.minAirspeed, "a team vehicle's start speed is below minAirspeed");
+                t.vehicles.push_back(tvh);
+            }
+        }
+        const JsonValue& cm = section(*tv, "comms");
+        t.comms.rateHz = cm.number("rateHz", t.comms.rateHz);
+        t.comms.range = cm.number("range", t.comms.range);
+        t.comms.dropRate = cm.number("dropRate", t.comms.dropRate);
+        t.comms.lostAfter = cm.number("lostAfter", t.comms.lostAfter);
+        const JsonValue& sp = section(*tv, "separation");
+        t.separation.enabled = sp.boolean("enabled", t.separation.enabled);
+        t.separation.minDistance = sp.number("minDistance", t.separation.minDistance);
+        t.separation.verticalBuffer = sp.number("verticalBuffer", t.separation.verticalBuffer);
+        t.separation.lookahead = sp.number("lookahead", t.separation.lookahead);
+        t.separation.turnDeg = sp.number("turnDeg", t.separation.turnDeg);
+        t.reallocateAfter = tv->number("reallocateAfter", t.reallocateAfter);
+        require(t.vehicles.size() <= 8, "a team can have at most 8 vehicles");
+        require(t.comms.rateHz >= 0.2 && t.comms.rateHz <= 10.0, "comms rateHz must be 0.2-10");
+        require(t.comms.range > 0.0, "comms range must be positive");
+        require(t.comms.dropRate >= 0.0 && t.comms.dropRate <= 0.95, "comms dropRate must be 0-0.95");
+        require(t.comms.lostAfter > 1.0 / t.comms.rateHz, "comms lostAfter must be longer than one broadcast period");
+        require(t.separation.minDistance >= 20.0 && t.separation.minDistance <= 1000.0,
+                "separation minDistance must be 20-1000 m");
+        require(t.separation.verticalBuffer >= 0.0, "separation verticalBuffer can't be negative");
+        require(t.separation.lookahead >= 0.0 && t.separation.lookahead <= 120.0, "separation lookahead must be 0-120 s");
+        require(t.separation.turnDeg >= 10.0 && t.separation.turnDeg <= 90.0, "separation turnDeg must be 10-90");
+        require(t.reallocateAfter >= 0.0, "reallocateAfter can't be negative");
+    }
+    if (m.team.active()) {
+        for (const Fault& ft : m.sim.faults) {
+            require(ft.vehicle >= 1 && ft.vehicle <= static_cast<int>(m.team.vehicles.size()),
+                    "a fault's vehicle must be one of the team's aircraft");
+        }
     }
 
     // Sanity checks: catch values that would make the model meaningless.
@@ -311,7 +378,9 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     for (std::size_t i = 0; i < m.sim.faults.size(); ++i) {
         const Fault& ft = m.sim.faults[i];
         o << (i ? ", " : "") << "{\"type\": \"" << faultTypeName(ft.type) << "\", \"start\": " << ft.start
-          << ", \"duration\": " << ft.duration << "}";
+          << ", \"duration\": " << ft.duration;
+        if (m.team.active()) o << ", \"vehicle\": " << ft.vehicle;
+        o << "}";
     }
     o << "],\n" << i1 << "\"waypoints\": [\n";
     for (std::size_t i = 0; i < m.waypoints.size(); ++i) {
@@ -319,7 +388,28 @@ std::string missionToJson(const MissionSpec& m, int indent) {
         o << i2 << "{\"e\": " << w.pos.x << ", \"n\": " << w.pos.y << ", \"alt\": " << w.pos.z
           << ", \"speed\": " << w.airspeed << "}" << (i + 1 < m.waypoints.size() ? ",\n" : "\n");
     }
-    o << i1 << "]\n}";
+    o << i1 << "]";
+    if (!m.team.vehicles.empty()) {
+        const TeamSpec& t = m.team;
+        o << ",\n" << i1 << "\"team\": {\"vehicles\": [";
+        for (std::size_t i = 0; i < t.vehicles.size(); ++i) {
+            const TeamVehicle& v = t.vehicles[i];
+            std::string vname;
+            for (char c : v.name) {
+                if (c == '"' || c == '\\') vname += '\\';
+                vname += c;
+            }
+            o << (i ? ", " : "") << "{\"name\": \"" << vname << "\", \"e\": " << v.start.x << ", \"n\": " << v.start.y
+              << ", \"alt\": " << v.start.z << ", \"headingDeg\": " << v.headingDeg << ", \"speed\": " << v.speed << "}";
+        }
+        o << "], \"comms\": {\"rateHz\": " << t.comms.rateHz << ", \"range\": " << t.comms.range
+          << ", \"dropRate\": " << t.comms.dropRate << ", \"lostAfter\": " << t.comms.lostAfter
+          << "}, \"separation\": {\"enabled\": " << (t.separation.enabled ? "true" : "false")
+          << ", \"minDistance\": " << t.separation.minDistance << ", \"verticalBuffer\": " << t.separation.verticalBuffer
+          << ", \"lookahead\": " << t.separation.lookahead << ", \"turnDeg\": " << t.separation.turnDeg
+          << "}, \"reallocateAfter\": " << t.reallocateAfter << "}";
+    }
+    o << "\n}";
     return o.str();
 }
 

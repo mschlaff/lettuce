@@ -10,6 +10,7 @@
 
 #include "lettuce/mission.hpp"
 #include "lettuce/sim.hpp"
+#include "lettuce/team.hpp"
 
 namespace lettuce {
 
@@ -25,11 +26,16 @@ public:
     void write(std::ostream& out, const MissionSpec& mission, const SimResult& result) const;
 
     std::size_t frameCount() const { return frames_.size(); }
+    const std::vector<Frame>& frames() const { return frames_; }
 
 private:
     double period_;
     double nextSampleTime_ = 0.0;
     std::vector<Frame> frames_;
 };
+
+// A team replay: the shared targets and result, then one recording per aircraft.
+void writeTeamReplay(std::ostream& out, const MissionSpec& mission, const TeamResult& result,
+                     const std::vector<ReplayRecorder>& recorders);
 
 }  // namespace lettuce

@@ -4,7 +4,7 @@ A **software-in-the-loop (SIL) simulator for a small fixed-wing UAV**, written i
 
 **[▶ Live demo: plan, fly and replay missions in your browser](https://mschlaff.github.io/lettuce/)**
 
-Missions sit on a real OpenStreetMap map, so waypoints are real places at real distances. The flight software never sees the true state. It flies on noisy, biased sensors through a navigation EKF, follows the planned path with cross-track guidance, and handles failures with a failsafe state machine. Physics and flight software run at separate rates, the way real flight code does, and every run is deterministic. A **Monte Carlo harness** flies hundreds of randomized missions on every push and fails the build if safety or accuracy slips.
+Missions sit on a real OpenStreetMap map, so waypoints are real places at real distances. The flight software never sees the true state. It flies on noisy, biased sensors through a navigation EKF, follows the planned path with cross-track guidance, and handles failures with a failsafe state machine. Physics and flight software run at separate rates, the way real flight code does, and every run is deterministic. A **Monte Carlo harness** flies hundreds of randomized missions on every push and fails the build if safety or accuracy slips. **Teams of aircraft** share out targets over a lossy radio, take over a teammate's share when it drops out, and give way to each other in the air.
 
 ![Replay console: GPS lost, dead reckoning home](docs/replay-console.png)
 
@@ -22,15 +22,19 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 | **Lost link** at 1:20 | returns to launch after the 10 s timeout |
 | **Engine failure** at 1:40 | glides home at best-glide speed and lands 225 m from launch |
 | **Monte Carlo**, 300 runs: random wind, gusts, sensor biases, airframe and failures | every clean run completes, every faulted run ends safely; the true position is inside the EKF's 95% bound 98.6% of the time |
+| **Team of 3** sharing 8 targets | all 8 visited by 2:27, no target visited twice, aircraft never closer than 250 m |
+| Team of 3, **engine failure** on UAV-2 at 0:45 | the other two take over its 3 targets; all 8 visited by 3:23 |
+| Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:19 |
+| **Four-way crossing**: 4 aircraft meet in the middle | closest approach 148 m with traffic avoidance, **13 m** without |
 
-The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise.
+The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise and every dropped radio message.
 
 ## Browser console: plan, fly and replay
 
 **[Open the live demo](https://mschlaff.github.io/lettuce/)**. The console has three modes, switched in the top-left:
 
-- **Replay** plays back a recorded flight: a map, live readouts and a timeline you can scrub. The demo page includes seven flights, one for each scenario in the table above.
-- **Plan mission** lets you build your own: click waypoints onto the map or type in their positions, set wind, gusts and failures, and press **Run simulation**. The flight runs in your browser in well under a second and opens in Replay.
+- **Replay** plays back a recorded flight: a map, live readouts and a timeline you can scrub. The demo page includes nine flights, one for each single-aircraft scenario in the table above plus two team flights (pick them from the flight menu).
+- **Plan mission** lets you build your own: click waypoints onto the map or type in their positions, set wind, gusts and failures, and press **Run simulation**. Set **Team** to 2–6 aircraft to fly the waypoints as shared targets. The flight runs in your browser in well under a second and opens in Replay.
 - **Monte Carlo** shows a 300-run batch from the C++ harness: which runs passed, how they spread out, and the worst ones. Click any run to replay it exactly, or fly a new batch on your planned mission.
 
 New to it? **[Reading the console](#reading-the-console)** walks through every part of the screen.
@@ -167,6 +171,22 @@ Each dot is one complete flight with randomized conditions. The demo page opens 
 9. **Replay this run.** Re-creates the run from the seed and its number and opens it in Replay, so you can watch exactly what went wrong. `lettuce_mc --seed S --run N` prints the same run as a mission file.
 10. **Worst runs.** The eight worst runs by the plotted result. Change the **Up** axis to rank by something else.
 
+### Team flights
+
+![Four-way crossing: four aircraft giving way in the middle](docs/team-crossing.png)
+
+*Four aircraft meet over the middle of a crossing. Each has a dashed amber ring because it is giving way, turning and climbing or descending, and the dotted lines show which aircraft heard each other in the last second.*
+
+A team replay shows one aircraft in full (the one picked in the **aircraft menu** next to the flight menu, or clicked on the map) and the rest as thinner green tracks with their names. Everything in the side panels, the timeline and the event list is about the picked aircraft, except:
+
+- **Targets** replaces the mission plan. Each target shows who visited it and when; the one the picked aircraft is flying to is amber. On the map, a visited target is labeled with who got there.
+- **Run summary** gives the team result: targets visited, any visited twice, targets taken over from a teammate, the closest any two aircraft came, how often they came inside the minimum separation, and how many radio messages got through.
+- **Giving way to traffic** appears under the telemetry while the picked aircraft is avoiding a teammate. On the map, an aircraft giving way has a dashed amber ring.
+- **Dotted lines** between aircraft mean they heard each other in the last second. When the radio is lossy, links flicker.
+- **Events** include the team's decisions: the launch plan, contact lost and regained, targets taken over or left to a closer teammate, and each traffic encounter.
+
+In **Plan mission**, the **Team** section sets the number of aircraft, radio loss, range and broadcast rate, the minimum separation and whether traffic avoidance is on. Launch points are 250 m apart to the right of the launch heading. Each fault has an aircraft menu, so you can choose who fails.
+
 ### Colors
 
 | Color | Means |
@@ -265,7 +285,10 @@ MISSION ──GPS lost > 3 s──▶ HOLD (orbit the estimated position)
 HOLD    ──GPS back────────▶ MISSION (direct to the current waypoint)
 MISSION/HOLD ──GPS lost > 30 s, or link lost > 10 s──▶ RTL (latched)
 any     ──engine failure──▶ GLIDE (best-glide speed toward home, then orbit it)
+GLIDE   ──engine restarts─▶ RTL
 ```
+
+RTL counts as home once the aircraft is within the acceptance radius or past home along the return line, so a return that starts close to home can't overshoot and fly away.
 
 **Faults:** GPS loss, lost command link and engine failure, each scheduled with a start time and a duration.
 
@@ -354,6 +377,44 @@ Splitting the wind into a slow mean and a fast-fading gust fixed both:
 
 Every existing test passed unchanged with the new filter. None of the hand-picked scenarios had shown the problem; it took the spread of conditions to find it.
 
+## Multi-vehicle coordination
+
+With two or more aircraft, a mission's waypoints become targets for the team to share. Each aircraft runs the complete single-aircraft stack (sensors, EKF, navigator, failsafes, autopilot) plus a small team layer. There is no ground station or central planner: every aircraft decides for itself from what it has heard.
+
+![Team of three, one with an engine failure](docs/team-survey.png)
+
+*UAV-2 loses its engine at 0:45 and glides home. UAV-1 and UAV-3 notice it has stopped working on targets and share out what it had left.*
+
+### Radio
+
+Each aircraft broadcasts its estimated position and velocity, what it is doing, its current plan and the targets it knows are done, twice a second. Each message to each teammate is lost at random (`dropRate`), beyond radio range, or when either aircraft's radio has failed (a lost-link fault). A teammate that goes quiet for 5 s counts as gone.
+
+### Sharing the targets
+
+- **At launch,** every aircraft runs the same auction on the same information, so they agree without talking. Targets go out one at a time, each to the aircraft that can add it with the **shortest resulting route**, including the trip home. That keeps the workload even and keeps routes from crossing.
+- **When an aircraft drops out** (goes quiet, turns for home or starts gliding), its targets are no longer covered. After 2 s, the remaining aircraft re-auction them among themselves. Each one runs the same auction and takes only what it wins.
+- **When two aircraft plan the same target** (lost messages can cause this), whoever would get there first keeps it.
+- **If a target stays unclaimed** for 6 s, because lost messages left the aircraft with different pictures, the first aircraft to notice takes it.
+- **An aircraft with nothing left to do** circles its launch point at its own altitude in a holding stack, ready to help, until it knows every target is done.
+
+### Traffic avoidance
+
+Each aircraft predicts where its teammates will be from their last message and finds the closest point of approach over the next 20 s. If that would be inside 120 m horizontally, at a similar altitude, one of them gives way:
+
+- **Who gives way:** the higher-numbered aircraft, or both when they're head-on or less than 5 s apart. A gliding aircraft never has to.
+- **How:** it turns 45° off its course to whichever side opens the miss distance more, and climbs or descends 45 m away from the other aircraft, until the conflict has passed.
+
+The auction already keeps most routes apart, so traffic avoidance is the last line of defense. In the four-way crossing, where four aircraft have to meet in the middle, it turns a 13 m near miss into a 148 m pass. In 80 random crowded missions in the test suite (3–6 aircraft in a 2.4 km square, up to 60% radio loss, random failures), it raises the closest approach from 18 m to 37 m. The remaining close calls are aircraft turning hard at a target, which a straight-line prediction can't see coming.
+
+Running a team from the command line:
+
+```bash
+./build/lettuce --team 3                                  # three aircraft share eight targets
+./build/lettuce --team 4 --drop 0.5                       # half the radio messages lost
+./build/lettuce --team 3 --on 2 --fault engineOut 45 0    # UAV-2's engine fails at 45 s
+./build/lettuce --mission examples/four-way-crossing.json --no-separation
+```
+
 ## Build and run
 
 Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
@@ -361,7 +422,7 @@ Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
 ```bash
 cmake -S . -B build
 cmake --build build -j
-./build/lettuce_tests               # 41 tests
+./build/lettuce_tests               # 52 tests
 ./build/lettuce_mc --runs 300       # Monte Carlo batch with pass/fail gates
 ./build/lettuce --csv run.csv       # fly the demo mission and log telemetry
 python3 tools/plot_run.py run.csv   # plot it, with the EKF estimate (needs matplotlib)
@@ -378,6 +439,7 @@ Quick experiments from the command line:
 ./build/lettuce --origin 51.4700 -0.4543        # put the mission somewhere else (lat, lon)
 ./build/lettuce --mission m.json --replay r.json
 ./build/lettuce --dump-mission                  # print the mission as a starting point
+./build/lettuce --team 3 --drop 0.3             # fly a team of three, 30% radio loss
 ```
 
 Every run prints its outcome, how far off the route it flew (RMS and worst) and the worst navigation error.
@@ -408,11 +470,22 @@ Mission files use the `lettuce/mission@1` JSON format. Every section is optional
 }
 ```
 
+A `team` section makes it a team mission: the waypoints become targets, and each fault takes a `vehicle` number (1-based):
+
+```json
+"team": {
+  "vehicles": [{"name": "UAV-1", "e": 0, "n": 0, "alt": 100, "headingDeg": 0}, {"name": "UAV-2", "e": 250, "n": 0, "alt": 100}],
+  "comms": {"rateHz": 2, "range": 5000, "dropRate": 0.1, "lostAfter": 5},
+  "separation": {"enabled": true, "minDistance": 120, "verticalBuffer": 30, "lookahead": 20, "turnDeg": 45},
+  "reallocateAfter": 2
+}
+```
+
 Wind is given as a speed and the compass direction it blows from, like a weather report. With an `origin`, the start point and any waypoint can be given as `lat`/`lon` instead of `e`/`n` meters; the simulator converts them, and writes positions back out in meters alongside the origin.
 
 ### Testing
 
-- **41 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
+- **52 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
   - guidance geometry
   - path following against direct-to-waypoint
   - EKF accuracy and bias learning
@@ -422,7 +495,8 @@ Wind is given as a speed and the compass direction it blows from, like a weather
   - mission file round trips
   - the random generator against JavaScript reference values
   - Monte Carlo reproducibility, independence from thread count, and gates that catch a regression
-- **`tools/parity_suite.sh`** flies 15 scenarios in both engines and fails if the true or estimated position, the event log or the outcome differ.
+  - the target auction, teams completing with an aircraft lost and with 70% radio loss, idle aircraft standing by, and traffic avoidance in the four-way crossing and in 80 random crowded missions
+- **`tools/parity_suite.sh`** flies 15 single-aircraft and 6 team scenarios in both engines and fails if the true or estimated position, the event log, the outcome, or (for teams) any aircraft's targets, radio traffic or separation differ.
 - **`tools/mc_parity.js`** re-flies a C++ Monte Carlo report in JavaScript and checks every run's results match.
 - **CI** runs all of these on every push, plus a 500-run Monte Carlo batch whose gates must pass (60 runs in the sanitizer build).
 
@@ -456,7 +530,9 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 | `include/lettuce/math.hpp` | `Vec3`, `Quat`, angle wrapping, units |
 | `web/engine.js` | JavaScript port of all of the above |
 | `web/viewer.html` | Browser console: planner, replay and Monte Carlo (vanilla JS + canvas), OpenStreetMap basemap and place search |
-| `tools/parity.js`, `tools/parity_suite.sh`, `tools/mc_parity.js` | C++ vs JavaScript parity checks |
+| `include/lettuce/team.hpp`, `src/team.cpp` | Team layer: radio with packet loss, target auction and re-allocation, traffic avoidance |
+| `examples/` | Team missions: the four-way crossing and a crowded random mission |
+| `tools/parity.js`, `tools/parity_suite.sh`, `tools/mc_parity.js`, `tools/team_parity.js` | C++ vs JavaScript parity checks |
 | `tools/build_viewer.py`, `tools/plot_run.py` | Bundle replays into a page; plot a CSV log |
 
 ## Design decisions
@@ -469,6 +545,8 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 - **Feed-forward for the physics we know, feedback for what we don't.** This applies to both the throttle and the glide angle.
 - **Test the distribution, not the demo.** Hand-picked scenarios all passed with a filter that was overconfident in gusty wind. Monte Carlo gates on percentiles, and on the filter's honesty, catch what a few examples miss.
 - **The autopilot doesn't know the true airframe.** Monte Carlo varies mass, drag and thrust, but the feed-forward keeps using the nominal numbers, as real flight software would.
+- **No ground station in the team.** Every aircraft runs the same deterministic auction on what it has heard, so they agree when their information agrees, and simple rules (closest keeps it, take what's unclaimed) repair it when messages are lost. One aircraft failing can't take the plan down.
+- **Allocation is the first layer of deconfliction.** Sharing targets by shortest resulting route keeps paths apart, so traffic avoidance only has to handle what's left.
 - **Point-mass model first.** A 3-DOF model with first-order attitude response captures the guidance and control behavior that matters at mission level, and it's fast and easy to verify.
 - **One flight model, two runtimes.** The browser engine mirrors the C++ step for step, including the order of random draws, and CI fails if they ever disagree.
 - **No dependencies,** so it builds anywhere, including embedded-style toolchains.
@@ -483,7 +561,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 - [x] Real-world maps: OpenStreetMap basemap, place search, lat/lon waypoints
 - [x] Monte Carlo testing: hundreds of randomized runs with pass/fail gates in CI, and a browser view to explore them
 - [ ] **Camera target localization:** project an image pixel to a ground point using the attitude quaternion
-- [ ] **Multi-vehicle coordination:** N aircraft, task allocation, deconfliction, messaging with packet loss
+- [x] Multi-vehicle coordination: target auction and re-allocation, radio with packet loss, traffic avoidance
 - [ ] **MAVLink interface** so a ground station like QGroundControl can fly the simulator
 - [ ] **Full 6-DOF rigid-body dynamics** with aerodynamic coefficients
 

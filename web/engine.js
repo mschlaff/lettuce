@@ -248,7 +248,7 @@
         req(f && typeof f === "object" && !Array.isArray(f), "each fault must be an object");
         const type = str(f, "type", "");
         req(FAULT_TYPES.includes(type), 'fault type must be "gpsLoss", "linkLoss" or "engineOut"');
-        const fault = { type, start: num(f, "start", 0), duration: num(f, "duration", 0) };
+        const fault = { type, start: num(f, "start", 0), duration: num(f, "duration", 0), vehicle: Math.trunc(num(f, "vehicle", 1)) };
         req(fault.start >= 0 && fault.duration >= 0, "fault start and duration can't be negative");
         m.faults.push(fault);
       }
@@ -260,6 +260,41 @@
       req(w && typeof w === "object" && !Array.isArray(w), "each waypoint must be an object");
       const wp = point(w, 100);
       m.waypoints.push({ e: wp.e, n: wp.n, alt: wp.alt, speed: num(w, "speed", 30) });
+    }
+
+    m.team = null;
+    if (input.team !== undefined && input.team !== null) {
+      const tv = sec(input, "team");
+      const t = { vehicles: [], comms: {}, separation: {}, reallocateAfter: num(tv, "reallocateAfter", 2.0) };
+      if (tv.vehicles !== undefined && tv.vehicles !== null) {
+        req(Array.isArray(tv.vehicles), 'team "vehicles" must be an array');
+        for (const v of tv.vehicles) {
+          req(v && typeof v === "object" && !Array.isArray(v), "each team vehicle must be an object");
+          const pt = point(v, 100);
+          const veh = { name: str(v, "name", `UAV-${t.vehicles.length + 1}`), e: pt.e, n: pt.n, alt: pt.alt,
+            headingDeg: num(v, "headingDeg", 0), speed: num(v, "speed", 30) };
+          req(veh.speed >= m.aircraft.minAirspeed, "a team vehicle's start speed is below minAirspeed");
+          t.vehicles.push(veh);
+        }
+      }
+      const cm = sec(tv, "comms"), sp = sec(tv, "separation");
+      t.comms = { rateHz: num(cm, "rateHz", 2.0), range: num(cm, "range", 5000.0), dropRate: num(cm, "dropRate", 0.1), lostAfter: num(cm, "lostAfter", 5.0) };
+      t.separation = { enabled: bool(sp, "enabled", true), minDistance: num(sp, "minDistance", 120.0), verticalBuffer: num(sp, "verticalBuffer", 30.0),
+        lookahead: num(sp, "lookahead", 20.0), turnDeg: num(sp, "turnDeg", 45.0) };
+      req(t.vehicles.length <= 8, "a team can have at most 8 vehicles");
+      req(t.comms.rateHz >= 0.2 && t.comms.rateHz <= 10, "comms rateHz must be 0.2-10");
+      req(t.comms.range > 0, "comms range must be positive");
+      req(t.comms.dropRate >= 0 && t.comms.dropRate <= 0.95, "comms dropRate must be 0-0.95");
+      req(t.comms.lostAfter > 1.0 / t.comms.rateHz, "comms lostAfter must be longer than one broadcast period");
+      req(t.separation.minDistance >= 20 && t.separation.minDistance <= 1000, "separation minDistance must be 20-1000 m");
+      req(t.separation.verticalBuffer >= 0, "separation verticalBuffer can't be negative");
+      req(t.separation.lookahead >= 0 && t.separation.lookahead <= 120, "separation lookahead must be 0-120 s");
+      req(t.separation.turnDeg >= 10 && t.separation.turnDeg <= 90, "separation turnDeg must be 10-90");
+      req(t.reallocateAfter >= 0, "reallocateAfter can't be negative");
+      m.team = t;
+    }
+    if (m.team && m.team.vehicles.length >= 2) {
+      for (const ft of m.faults) req(ft.vehicle >= 1 && ft.vehicle <= m.team.vehicles.length, "a fault's vehicle must be one of the team's aircraft");
     }
 
     const p = m.aircraft, g = m.guidance, sc = m.sensors, f = m.failsafe;
@@ -630,9 +665,12 @@
       this.home = { x: 0, y: 0, z: 0 }; this.legStart = this.home;
       this.holdCenter = { x: 0, y: 0, z: 0 }; this.rtlStart = { x: 0, y: 0, z: 0 };
       this.index = 0; this.mode = MODE.Mission; this.outcome = "running";
+      this.routeStart = this.home; this.standBy = false; this.standByAlt = 100.0; this.standingBy = false;
       this.last = { heading: 0.0, altitude: 100.0, airspeed: 30.0, useCourse: false, glide: false };
     }
-    setHome(h) { this.home = h; this.legStart = h; }
+    setHome(h) { this.home = h; this.legStart = h; this.routeStart = h; }
+    setRoute(wps, from) { this.wps = wps; this.index = 0; this.legStart = from; this.routeStart = from; }
+    setStandBy(on, altitude) { this.standBy = on; this.standByAlt = altitude; }
     setMode(m, t, kind, text, events) { this.mode = m; events.push({ t, kind, text }); }
 
     passedWaypoint(p, groundSpeed) {
@@ -659,6 +697,9 @@
 
       if (!h.engineOk && this.mode !== MODE.Glide) {
         this.setMode(MODE.Glide, t, "failsafe", "Engine failure: gliding toward home", events);
+      } else if (h.engineOk && this.mode === MODE.Glide) {
+        this.rtlStart = { x: p.x, y: p.y, z: p.z };
+        this.setMode(MODE.ReturnToLaunch, t, "recovered", "Engine restored: returning to launch", events);
       } else if (this.mode === MODE.Mission || this.mode === MODE.Hold) {
         if (h.linkAge >= f.linkRtlAfter) {
           this.rtlStart = { x: p.x, y: p.y, z: p.z };
@@ -687,8 +728,19 @@
             if (!inRadius && !(g.pathFollowing && this.passedWaypoint(p, Math.hypot(nav.velE, nav.velN)))) break;
             this.legStart = b;
             ++this.index;
-            events.push({ t, kind: "waypoint", text: `Reached WP${this.index}` });
+            events.push({ t, kind: "waypoint", text: `Reached ${b.label ? b.label : `WP${this.index}`}` });
           }
+          if (this.index >= wps.length && this.standBy && wps.length > 0) {
+            if (!this.standingBy) events.push({ t, kind: "team", text: "Standing by: circling until the team is done" });
+            this.standingBy = true;
+            const last = wps[wps.length - 1];
+            tg.heading = followOrbit(last, g.loiterRadius, p);
+            tg.useCourse = true;
+            tg.altitude = this.standByAlt;
+            tg.airspeed = last.speed;
+            break;
+          }
+          this.standingBy = false;
           if (this.index >= wps.length) {
             this.outcome = "complete";
             events.push({ t, kind: "complete", text: "Mission complete" });
@@ -710,8 +762,10 @@
           tg.heading = followOrbit(this.holdCenter, g.loiterRadius, p);
           tg.useCourse = true;
           break;
-        case MODE.ReturnToLaunch:
-          if (Math.hypot(this.home.x - p.x, this.home.y - p.y) <= g.acceptanceRadius) {
+        case MODE.ReturnToLaunch: {
+          const lx = this.home.x - this.rtlStart.x, ly = this.home.y - this.rtlStart.y;
+          const passed = lx * (p.x - this.home.x) + ly * (p.y - this.home.y) >= 0.0;
+          if (Math.hypot(this.home.x - p.x, this.home.y - p.y) <= g.acceptanceRadius || passed) {
             this.outcome = "rtl";
             events.push({ t, kind: "end", text: "Returned to launch" });
             return this.last;
@@ -720,6 +774,7 @@
           tg.useCourse = true;
           tg.altitude = f.rtlAltitude;
           break;
+        }
         case MODE.Glide: {
           const toHome = Math.hypot(this.home.x - p.x, this.home.y - p.y);
           tg.heading = toHome > 1.5 * g.loiterRadius
@@ -740,10 +795,10 @@
 
   // Runs a mission and returns a replay object in the same format as
   // `lettuce --replay` (lettuce/replay@1).
-  function simulate(missionInput, opts = {}) {
-    const m = normalizeMission(missionInput);
-    const rateHz = opts.replayRateHz || 10;
-
+  // One aircraft's flight, stepped one physics step at a time (mirrors
+  // lettuce::Simulation's begin/step/finish). `hooks.before` and
+  // `hooks.after` are the team hooks (see simulateTeam).
+  function makeFlight(m, opts = {}) {
     const P = {
       massKg: m.aircraft.massKg, maxThrustN: m.aircraft.maxThrustN, dragCoeff: m.aircraft.dragCoeff,
       tauBank: m.aircraft.tauBank, tauGamma: m.aircraft.tauGamma,
@@ -786,7 +841,7 @@
       return u;
     }
 
-    const wps = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt, speed: w.speed }));
+    const wps = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt, speed: w.speed, label: "", task: -1 }));
     const guidanceCfg = {
       pathFollowing: m.guidance.pathFollowing, acceptanceRadius: m.sim.acceptanceRadius,
       pathGain: m.guidance.pathGain, approachRad: deg2rad(m.guidance.approachDeg),
@@ -807,27 +862,10 @@
     const sc = m.sensors;
     const env = m.environment;
 
-    // Recorder (mirrors ReplayRecorder)
-    const period = 1.0 / rateHz;
-    let nextSample = 0.0;
-    const frames = [];
-    const r2 = (x) => Math.round(x * 100) / 100;
-    const r3 = (x) => Math.round(x * 1000) / 1000;
-    function observe(f) {
-      if (f.time + 1e-9 >= nextSample) {
-        const st = f.state, nv = f.nav, tg = f.targets;
-        frames.push([r2(f.time), r2(st.x), r2(st.y), r2(st.z), r2(st.airspeed), r2(rad2deg(st.heading)),
-          r2(rad2deg(st.bank)), r2(rad2deg(st.gamma)), r3(f.inputs.throttle),
-          r2(rad2deg(tg.heading)), r2(tg.altitude), r2(tg.airspeed), f.wp,
-          r2(nv.x), r2(nv.y), r2(nv.z), r2(nv.sigE), r2(nv.sigN), r3(nv.corrEN), r2(nv.windE), r2(nv.windN),
-          r2(f.wind[0]), r2(f.wind[1]), f.mode, f.gpsOk ? 1 : 0, f.linkOk ? 1 : 0, f.engineOk ? 1 : 0]);
-        nextSample += period;
-      }
-    }
-
     const result = {
       complete: false, outcome: "running", outcomeText: "", time: 0.0, waypointsReached: 0,
       minAltitude: s.z, maxBankDeg: 0.0, maxEstError: 0.0, maxCrossTrack: 0.0, rmsCrossTrack: 0.0,
+      navChecks: 0, navInside: 0,
     };
     const events = [{ t: 0.0, kind: "start", text: "Mission started" }];
 
@@ -851,9 +889,20 @@
     let wind = baseWind;
     let u = { throttle: 0.5, bankCmd: 0.0, gammaCmd: 0.0 };
     let f = null;
-    let xteSumSq = 0.0, xteCount = 0, navChecks = 0, navInside = 0;
+    let xteSumSq = 0.0, xteCount = 0;
+    let i = 0;
 
-    for (let i = 0; i < maxSteps; ++i) {
+    const flight = {
+      nav, events, result, home, controlDt, baseWind, config: { sc, env },
+      finished: false, hooks: {}, observer: null, frame: null,
+      linkOk: () => !linkLost,
+      state: () => s,
+    };
+    const observe = (fr) => { flight.frame = fr; if (flight.observer) flight.observer(fr); };
+
+    flight.step = function () {
+      if (flight.finished) return false;
+      if (i >= maxSteps) { flight.finished = true; return false; }
       const t = i * dt;
       if (i % div === 0) {
         const k = Math.trunc(i / div);
@@ -878,18 +927,21 @@
         wind = [baseWind[0] + gust[0], baseWind[1] + gust[1], baseWind[2] + gust[2]];
 
         const est = sc.enabled ? ekf.update(sensors.sample(k, s, wind, !gpsLost), controlDt) : navFromTruth(s, wind);
-        const targets = nav.update(est, health, t, events);
-
-        f = {
+        if (flight.hooks.before) flight.hooks.before(t, est, nav, events);
+        const targets = Object.assign({}, nav.update(est, health, t, events));
+        f = { target: -1, avoid: false, heard: 0 };
+        if (flight.hooks.after) flight.hooks.after(t, est, nav, targets, f, events);
+        Object.assign(f, {
           time: t, state: s, nav: est, wind, targets, wp: nav.index, mode: nav.mode,
           gpsOk: !gpsLost, linkOk: !linkLost, engineOk: !engineFailed, inputs: u,
-        };
+        });
 
         if (nav.outcome !== "running") {
           result.time = t;
           result.outcome = nav.outcome;
           observe(f);
-          break;
+          flight.finished = true;
+          return false;
         }
 
         u = autopilot(est, targets, controlDt);
@@ -899,11 +951,11 @@
         if (sc.enabled) {
           const ex = (est.x - s.x) / est.sigE, ey = (est.y - s.y) / est.sigN, rho = est.corrEN;
           const d2 = (ex * ex - 2.0 * rho * ex * ey + ey * ey) / (1.0 - rho * rho);
-          ++navChecks;
-          if (d2 <= 5.991) ++navInside;
+          ++result.navChecks;
+          if (d2 <= 5.991) ++result.navInside;
         }
         if (nav.mode === MODE.Mission) {
-          const xte = distanceToRoute(home, wps, s);
+          const xte = distanceToRoute(nav.routeStart, nav.wps, s);
           result.maxCrossTrack = Math.max(result.maxCrossTrack, Math.abs(xte));
           xteSumSq += xte * xte;
           ++xteCount;
@@ -912,6 +964,7 @@
       }
 
       s = step(P, wind, engineFailed, s, u, dt, rk4);
+      ++i;
       result.minAltitude = Math.min(result.minAltitude, s.z);
       result.maxBankDeg = Math.max(result.maxBankDeg, Math.abs(rad2deg(s.bank)));
       result.time = t + dt;
@@ -930,42 +983,472 @@
         }
         f = Object.assign({}, f, { time: result.time, state: s });
         observe(f);
-        break;
+        flight.finished = true;
+        return false;
       }
-    }
+      return true;
+    };
 
-    if (result.outcome === "running") {
-      result.outcome = "timeLimit";
-      events.push({ t: result.time, kind: "end", text: "Time limit reached" });
-    }
-    result.complete = result.outcome === "complete";
-    result.outcomeText = events[events.length - 1].text;
-    result.waypointsReached = nav.index;
-    result.rmsCrossTrack = xteCount > 0 ? Math.sqrt(xteSumSq / xteCount) : 0.0;
+    flight.finish = function () {
+      flight.finished = true;
+      if (result.outcome === "running") {
+        result.outcome = "timeLimit";
+        events.push({ t: result.time, kind: "end", text: "Time limit reached" });
+      }
+      result.complete = result.outcome === "complete";
+      result.outcomeText = events[events.length - 1].text;
+      result.waypointsReached = nav.index;
+      result.rmsCrossTrack = xteCount > 0 ? Math.sqrt(xteSumSq / xteCount) : 0.0;
+      return result;
+    };
+    return flight;
+  }
 
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const r3 = (x) => Math.round(x * 1000) / 1000;
+  const REPLAY_FIELDS = ["t", "e", "n", "alt", "speed", "heading", "bank", "gamma", "throttle", "tgtHeading", "tgtAlt", "tgtSpeed", "wp",
+    "estE", "estN", "estAlt", "sigE", "sigN", "corr", "windE", "windN", "trueWindE", "trueWindN", "mode", "gps", "link", "engine"];
+
+  // Recorder (mirrors ReplayRecorder): frames downsampled to `rateHz`.
+  function makeRecorder(rateHz, team) {
+    const period = 1.0 / rateHz;
+    let nextSample = 0.0;
+    const frames = [];
+    return {
+      frames,
+      onFrame(f) {
+        if (f.time + 1e-9 >= nextSample) {
+          const st = f.state, nv = f.nav, tg = f.targets;
+          const row = [r2(f.time), r2(st.x), r2(st.y), r2(st.z), r2(st.airspeed), r2(rad2deg(st.heading)),
+            r2(rad2deg(st.bank)), r2(rad2deg(st.gamma)), r3(f.inputs.throttle),
+            r2(rad2deg(tg.heading)), r2(tg.altitude), r2(tg.airspeed), f.wp,
+            r2(nv.x), r2(nv.y), r2(nv.z), r2(nv.sigE), r2(nv.sigN), r3(nv.corrEN), r2(nv.windE), r2(nv.windN),
+            r2(f.wind[0]), r2(f.wind[1]), f.mode, f.gpsOk ? 1 : 0, f.linkOk ? 1 : 0, f.engineOk ? 1 : 0];
+          if (team) row.push(f.target, f.avoid ? 1 : 0, f.heard);
+          frames.push(row);
+          nextSample += period;
+        }
+      },
+    };
+  }
+
+  const replayConfig = (m, controlDt, baseWind) => ({
+    physicsHz: m.sim.physicsHz, controlHz: 1.0 / controlDt, integrator: m.sim.integrator,
+    wind: [baseWind[0], baseWind[1]], maxBankDeg: m.aircraft.maxBankDeg, maxGammaDeg: m.aircraft.maxGammaDeg,
+    sensors: m.sensors.enabled, pathFollowing: m.guidance.pathFollowing, gustSigma: m.environment.gustSigma,
+  });
+  const replayResult = (result) => ({
+    complete: result.complete, outcome: result.outcome, outcomeText: result.outcomeText,
+    time: r2(result.time), waypointsReached: result.waypointsReached,
+    minAltitude: r2(result.minAltitude), maxBankDeg: r2(result.maxBankDeg),
+    maxEstError: r2(result.maxEstError), maxCrossTrack: r2(result.maxCrossTrack), rmsCrossTrack: r2(result.rmsCrossTrack),
+    navCoverage: result.navChecks ? Math.round((result.navInside / result.navChecks) * 10000) / 10000 : 1,
+  });
+  const replayEvents = (events) => events.map((e) => ({ t: r2(e.t), kind: e.kind, text: e.text }));
+
+  // Runs a mission and returns a replay object in the same format as
+  // `lettuce --replay` (lettuce/replay@1). A mission with a team of two or
+  // more aircraft is flown by simulateTeam.
+  function simulate(missionInput, opts = {}) {
+    const m = normalizeMission(missionInput);
+    if (m.team && m.team.vehicles.length >= 2) return simulateTeam(m, opts);
+    const flight = makeFlight(m, opts);
+    const rec = makeRecorder(opts.replayRateHz || 10, false);
+    flight.observer = rec.onFrame;
+    while (flight.step()) { /* fly */ }
+    const result = flight.finish();
     return {
       format: "lettuce/replay@1",
       name: m.name,
       engine: "browser",
-      config: {
-        physicsHz: m.sim.physicsHz, controlHz: 1.0 / controlDt, integrator: m.sim.integrator,
-        wind: [baseWind[0], baseWind[1]], maxBankDeg: m.aircraft.maxBankDeg, maxGammaDeg: m.aircraft.maxGammaDeg,
-        sensors: sc.enabled, pathFollowing: m.guidance.pathFollowing, gustSigma: env.gustSigma,
-      },
+      config: replayConfig(m, flight.controlDt, flight.baseWind),
+      result: replayResult(result),
+      mission: m,
+      waypoints: m.waypoints.map((w) => ({ e: w.e, n: w.n, alt: w.alt, speed: w.speed })),
+      events: replayEvents(flight.events),
+      fields: REPLAY_FIELDS.slice(),
+      frames: rec.frames,
+    };
+  }
+
+
+  // ---------------------------------------------------------------- team
+
+  // Mirrors lettuce::TeamSimulation (src/team.cpp): radio with packet loss,
+  // target auction and re-allocation, and traffic avoidance. Same order of
+  // operations and random draws, so both engines fly the same team flight.
+  const dist2 = (a, b) => { const dx = b.x - a.x, dy = b.y - a.y; return Math.sqrt(dx * dx + dy * dy); };
+  const targetName = (t) => `T${t + 1}`;
+  const listTargets = (tasks) => tasks.map((t, i) => (i ? (i + 1 === tasks.length ? " and " : ", ") : "") + targetName(t)).join("");
+
+  function planLength(b, tp) {
+    let len = 0.0, at = b.start;
+    for (const t of b.plan) { len += dist2(at, tp[t]); at = tp[t]; }
+    return len + dist2(at, b.home);
+  }
+
+  function auctionTasks(bidders, tasksIn, tp) {
+    const tasks = tasksIn.slice();
+    while (tasks.length && bidders.length) {
+      let bestLen = Infinity, bestMarg = Infinity, ba = 0, bt = 0, bp = 0;
+      for (let a = 0; a < bidders.length; ++a) {
+        const b = bidders[a];
+        const base = planLength(b, tp);
+        for (let ti = 0; ti < tasks.length; ++ti) {
+          const x = tp[tasks[ti]];
+          for (let pos = 0; pos <= b.plan.length; ++pos) {
+            const prev = pos === 0 ? b.start : tp[b.plan[pos - 1]];
+            const next = pos === b.plan.length ? b.home : tp[b.plan[pos]];
+            const marg = dist2(prev, x) + dist2(x, next) - dist2(prev, next);
+            const len = base + marg;
+            if (len < bestLen || (len === bestLen && marg < bestMarg)) { bestLen = len; bestMarg = marg; ba = a; bt = ti; bp = pos; }
+          }
+        }
+      }
+      bidders[ba].plan.splice(bp, 0, tasks[bt]);
+      tasks.splice(bt, 1);
+    }
+  }
+
+  function simulateTeam(m, opts = {}) {
+    const team = m.team, cc = team.comms, sep = team.separation;
+    const n = team.vehicles.length, nt = m.waypoints.length;
+    const tp = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
+    const rateHz = opts.replayRateHz || 10;
+
+    const res = {
+      targets: nt, visited: 0, duplicates: 0, visitedAt: new Array(nt).fill(-1.0), visitedBy: new Array(nt).fill(-1),
+      allVisitedAt: -1.0, time: 0.0, minSeparation: 1e9, separationLosses: 0, messagesSent: 0, messagesDelivered: 0, reallocations: 0,
+    };
+
+    const agents = team.vehicles.map((v, i) => {
+      const mi = clone(m);
+      mi.team = null;
+      mi.start = { e: v.e, n: v.n, alt: v.alt, headingDeg: v.headingDeg, speed: v.speed };
+      mi.sensors.seed = (m.sensors.seed + 7919 * i) >>> 0;
+      mi.faults = m.faults.filter((f) => f.vehicle === i + 1);
+      const flight = makeFlight(mi, opts);
+      const rec = makeRecorder(rateHz, true);
+      flight.observer = rec.onFrame;
+      return {
+        id: i, name: v.name, flight, rec, home: { x: v.e, y: v.n, z: v.alt }, homeSpeed: v.speed, headingDeg: v.headingDeg,
+        plan: [], done: new Array(nt).fill(0), peers: [], orphanSince: new Array(nt).fill(-1.0), lastIndex: 0,
+        nav: null, navValid: false, avoiding: false, avoidUntil: -1.0, avoidSign: 1.0, avoidClimb: 0.0, briefed: false,
+      };
+    });
+    const available = (a) => !a.flight.finished && (a.flight.nav.mode === MODE.Mission || a.flight.nav.mode === MODE.Hold);
+    const route = (a) => {
+      const wps = a.plan.map((t) => { const w = m.waypoints[t]; return { x: w.e, y: w.n, z: w.alt, speed: w.speed, label: targetName(t), task: t }; });
+      wps.push({ x: a.home.x, y: a.home.y, z: a.home.z, speed: a.homeSpeed, label: "launch point", task: -1 });
+      return wps;
+    };
+    const arrival = (from, plan, task) => {
+      let d = 0.0, at = from;
+      for (const t of plan) { d += dist2(at, tp[t]); at = tp[t]; if (t === task) break; }
+      return d;
+    };
+    const predicted = (p, t) => { const age = t - p.heard; return { x: p.pos.x + p.velE * age, y: p.pos.y + p.velN * age, z: p.pos.z + p.velU * age }; };
+
+    // Launch briefing: everyone starts with the same picture and runs the same auction.
+    {
+      const bidders = agents.map((a) => ({ start: a.home, home: a.home, plan: [] }));
+      auctionTasks(bidders, [...Array(nt).keys()], tp);
+      for (const a of agents) a.plan = bidders[a.id].plan;
+      for (const a of agents) {
+        a.peers = agents.map((b) => {
+          const h = deg2rad(b.headingDeg);
+          return { heard: 0.0, lastRx: -1e9, pos: { x: b.home.x, y: b.home.y, z: b.home.z }, velE: b.homeSpeed * Math.sin(h), velN: b.homeSpeed * Math.cos(h),
+            velU: 0.0, mode: 0, available: true, airborne: true, plan: b.plan.slice(), active: true };
+        });
+      }
+    }
+
+    for (const a of agents) {
+      a.flight.hooks.before = (t, nav, navigator, events) => {
+        a.nav = nav;
+        a.navValid = true;
+        if (!a.briefed) {
+          a.briefed = true;
+          events.push({ t, kind: "team", text: a.plan.length ? `Launch plan: ${listTargets(a.plan)}` : "Launch plan: no targets, standing by" });
+        }
+        let allDone = true;
+        for (const d of a.done) allDone = allDone && !!d;
+        navigator.setStandBy(!allDone, a.home.z + (sep.verticalBuffer + 10.0) * a.id);
+        if (!available(a)) return;
+
+        for (let j = 0; j < n; ++j) {
+          if (j === a.id) continue;
+          const p = a.peers[j];
+          const silent = t - p.heard > cc.lostAfter;
+          const act = p.available && !silent;
+          if (act !== p.active) {
+            const who = agents[j].name;
+            if (act || silent || p.airborne) {
+              events.push({ t, kind: "team", text: act ? `Back in contact with ${who}` : silent ? `Lost contact with ${who}` : `${who} has stopped working on targets` });
+            }
+            p.active = act;
+          }
+        }
+
+        let changed = false;
+        for (let i = 0; i < a.plan.length;) {
+          if (a.done[a.plan[i]]) { a.plan.splice(i, 1); changed = true; } else ++i;
+        }
+        const yielded = [];
+        for (let i = 0; i < a.plan.length;) {
+          const task = a.plan[i];
+          const mine = arrival(nav, a.plan, task);
+          let drop = false;
+          for (let j = 0; j < n && !drop; ++j) {
+            const p = a.peers[j];
+            if (j === a.id || !p.active || !p.plan.includes(task)) continue;
+            const theirs = arrival(predicted(p, t), p.plan, task);
+            if (theirs < mine || (theirs === mine && j < a.id)) drop = true;
+          }
+          if (drop) { yielded.push(task); a.plan.splice(i, 1); changed = true; } else ++i;
+        }
+        if (yielded.length) events.push({ t, kind: "team", text: `Leaving ${listTargets(yielded)} to a teammate who is closer` });
+
+        const orphans = [], stuck = [];
+        for (let task = 0; task < nt; ++task) {
+          let covered = !!a.done[task] || a.plan.includes(task);
+          for (let j = 0; j < n && !covered; ++j) {
+            const p = a.peers[j];
+            covered = j !== a.id && p.active && p.plan.includes(task);
+          }
+          if (covered) { a.orphanSince[task] = -1.0; continue; }
+          if (a.orphanSince[task] < 0.0) a.orphanSince[task] = t;
+          const waited = t - a.orphanSince[task];
+          if (waited >= 3.0 * team.reallocateAfter) stuck.push(task);
+          else if (waited >= team.reallocateAfter) orphans.push(task);
+        }
+        let taken = [];
+        if (stuck.length) {
+          const me = [{ start: nav, home: a.home, plan: a.plan.slice() }];
+          auctionTasks(me, stuck, tp);
+          a.plan = me[0].plan;
+          taken = stuck.slice();
+        }
+        if (orphans.length) {
+          const bidders = [];
+          let self = 0;
+          for (let j = 0; j < n; ++j) {
+            const p = a.peers[j];
+            if (j === a.id) { self = bidders.length; bidders.push({ start: nav, home: a.home, plan: a.plan.slice() }); }
+            else if (p.active) bidders.push({ start: predicted(p, t), home: agents[j].home, plan: p.plan.slice() });
+          }
+          auctionTasks(bidders, orphans, tp);
+          for (const task of orphans) if (bidders[self].plan.includes(task)) taken.push(task);
+          if (taken.length) a.plan = bidders[self].plan;
+        }
+        if (taken.length) {
+          taken.sort((x, y) => x - y);
+          res.reallocations += taken.length;
+          events.push({ t, kind: "team", text: `Taking over ${listTargets(taken)}` });
+          changed = true;
+        }
+        if (changed) {
+          navigator.setRoute(route(a), { x: nav.x, y: nav.y, z: nav.z });
+          a.lastIndex = 0;
+        }
+      };
+
+      a.flight.hooks.after = (t, nav, navigator, tg, frame, events) => {
+        const wps = navigator.wps;
+        const idx = Math.min(navigator.index, wps.length);
+        for (let i = a.lastIndex; i < idx; ++i) {
+          const task = wps[i].task;
+          if (task < 0) continue;
+          a.done[task] = 1;
+          a.plan = a.plan.filter((x) => x !== task);
+          if (res.visitedAt[task] < 0.0) {
+            res.visitedAt[task] = t;
+            res.visitedBy[task] = a.id;
+            ++res.visited;
+            if (res.visited === nt) res.allVisitedAt = t;
+          } else {
+            ++res.duplicates;
+          }
+        }
+        a.lastIndex = idx;
+
+        frame.target = -1;
+        if (navigator.mode === MODE.Mission && idx < wps.length) frame.target = wps[idx].task;
+        let heard = 0;
+        for (let j = 0; j < n; ++j) if (j !== a.id && t - a.peers[j].lastRx <= 1.0) heard |= 1 << j;
+        frame.heard = heard;
+
+        if (sep.enabled && navigator.mode !== MODE.Glide) {
+          let soonest = Infinity, who = -1, whoPos = null, whoVelE = 0.0, whoVelN = 0.0, whoVelU = 0.0, whoTc = 0.0;
+          for (let j = 0; j < n; ++j) {
+            const p = a.peers[j];
+            if (j === a.id || !p.airborne || t - p.heard > cc.lostAfter) continue;
+            const q = predicted(p, t);
+            const lo = Math.min(nav.z, tg.altitude), hi = Math.max(nav.z, tg.altitude);
+            const vgap = q.z < lo ? lo - q.z : q.z > hi ? q.z - hi : 0.0;
+            if (vgap >= sep.verticalBuffer) continue;
+            const rx = q.x - nav.x, ry = q.y - nav.y;
+            const wx = p.velE - nav.velE, wy = p.velN - nav.velN;
+            const w2 = wx * wx + wy * wy;
+            const tc = clamp(w2 > 1e-6 ? -(rx * wx + ry * wy) / w2 : 0.0, 0.0, sep.lookahead);
+            const dx = rx + wx * tc, dy = ry + wy * tc;
+            if (Math.sqrt(dx * dx + dy * dy) >= sep.minDistance) continue;
+            const dot = nav.velE * p.velE + nav.velN * p.velN;
+            const norms = Math.sqrt((nav.velE * nav.velE + nav.velN * nav.velN) * (p.velE * p.velE + p.velN * p.velN));
+            const headOn = norms > 0.0 && dot < -0.7 * norms;
+            const giveWay = a.id > j || headOn || tc < 5.0 || p.mode === MODE.Glide;
+            if (giveWay && tc < soonest) { soonest = tc; who = j; whoPos = q; whoVelE = p.velE; whoVelN = p.velN; whoVelU = p.velU; whoTc = tc; }
+          }
+          if (who >= 0) {
+            if (!a.avoiding) {
+              const speed = Math.sqrt(nav.velE * nav.velE + nav.velN * nav.velN);
+              const miss = (sign) => {
+                const chi = tg.heading + sign * deg2rad(sep.turnDeg);
+                const rx = whoPos.x - nav.x, ry = whoPos.y - nav.y;
+                const wx = whoVelE - speed * Math.sin(chi), wy = whoVelN - speed * Math.cos(chi);
+                const w2 = wx * wx + wy * wy;
+                const tc = clamp(w2 > 1e-6 ? -(rx * wx + ry * wy) / w2 : 0.0, 0.0, sep.lookahead);
+                const dx = rx + wx * tc, dy = ry + wy * tc;
+                return Math.sqrt(dx * dx + dy * dy);
+              };
+              a.avoidSign = miss(-1.0) > miss(1.0) ? -1.0 : 1.0;
+              const stepUp = sep.verticalBuffer + 15.0;
+              const myVelU = nav.airspeed * Math.sin(nav.gamma);
+              const dz = nav.z + myVelU * whoTc - (whoPos.z + whoVelU * whoTc);
+              const up = Math.abs(dz) < 5.0 ? a.id < who : dz > 0.0;
+              a.avoidClimb = up || tg.altitude - stepUp < 60.0 ? stepUp : -stepUp;
+              events.push({ t, kind: "traffic", text: `Traffic: ${agents[who].name} too close, turning ${a.avoidSign > 0 ? "right" : "left"}${a.avoidClimb > 0 ? " and climbing" : " and descending"}` });
+            }
+            a.avoiding = true;
+            a.avoidUntil = t + 2.0;
+          } else if (a.avoiding && t >= a.avoidUntil) {
+            a.avoiding = false;
+            events.push({ t, kind: "traffic", text: "Clear of traffic" });
+          }
+        } else if (a.avoiding) {
+          a.avoiding = false;
+        }
+        if (a.avoiding) {
+          tg.heading = wrapPi(tg.heading + a.avoidSign * deg2rad(sep.turnDeg));
+          tg.altitude += a.avoidClimb;
+        }
+        frame.avoid = a.avoiding;
+      };
+      a.flight.nav.setRoute(route(a), a.home);
+    }
+
+    const physicsDt = 1.0 / m.sim.physicsHz;
+    const div = m.sim.controlDivider;
+    const controlHz = 1.0 / (physicsDt * div);
+    const msgDiv = Math.max(1, Math.round(controlHz / cc.rateHz));
+    const radio = new Rng((m.sensors.seed ^ 0xC0A11E5) | 0);
+    const inside = new Array(n * n).fill(0);
+
+    for (let stepI = 0; ; ++stepI) {
+      const t = stepI * physicsDt;
+      const control = stepI % div === 0;
+      const k = Math.trunc(stepI / div);
+
+      if (control && k > 0 && k % msgDiv === 0) {
+        const msgs = agents.map((a) => ({
+          pos: { x: a.nav.x, y: a.nav.y, z: a.nav.z }, velE: a.nav.velE, velN: a.nav.velN, velU: a.nav.airspeed * Math.sin(a.nav.gamma),
+          mode: a.flight.nav.mode, available: available(a), airborne: !a.flight.finished, plan: a.plan.slice(), done: a.done.slice(),
+        }));
+        for (let from = 0; from < n; ++from) {
+          const src = agents[from];
+          for (let to = 0; to < n; ++to) {
+            if (to === from) continue;
+            const u = radio.uniform();
+            if (!src.flight.linkOk()) continue;
+            ++res.messagesSent;
+            const dst = agents[to];
+            const ps = src.flight.frame.state, pd = dst.flight.frame.state;
+            const dz = ps.z - pd.z;
+            const d = Math.sqrt((ps.x - pd.x) * (ps.x - pd.x) + (ps.y - pd.y) * (ps.y - pd.y) + dz * dz);
+            if (!dst.flight.linkOk() || d > cc.range || u < cc.dropRate) continue;
+            ++res.messagesDelivered;
+            const msg = msgs[from];
+            const p = dst.peers[from];
+            p.heard = t; p.lastRx = t; p.pos = msg.pos; p.velE = msg.velE; p.velN = msg.velN; p.velU = msg.velU;
+            p.mode = msg.mode; p.available = msg.available; p.airborne = msg.airborne; p.plan = msg.plan.slice();
+            for (let ti = 0; ti < msg.done.length; ++ti) if (msg.done[ti]) dst.done[ti] = 1;
+          }
+        }
+      }
+
+      let any = false;
+      for (const a of agents) {
+        if (a.flight.finished) continue;
+        if (a.flight.step()) any = true;
+      }
+
+      if (control) {
+        for (let i = 0; i < n; ++i) {
+          const a = agents[i];
+          for (let j = i + 1; j < n; ++j) {
+            const b = agents[j];
+            const key = i * n + j;
+            if (a.flight.finished || b.flight.finished || !a.navValid || !b.navValid) { inside[key] = 0; continue; }
+            const pa = a.flight.frame.state, pb = b.flight.frame.state;
+            const dh = Math.sqrt((pa.x - pb.x) * (pa.x - pb.x) + (pa.y - pb.y) * (pa.y - pb.y));
+            const dz = Math.abs(pa.z - pb.z);
+            res.minSeparation = Math.min(res.minSeparation, Math.sqrt(dh * dh + dz * dz));
+            const isIn = dh < sep.minDistance && dz < sep.verticalBuffer;
+            if (isIn && !inside[key]) ++res.separationLosses;
+            inside[key] = isIn ? 1 : 0;
+          }
+        }
+      }
+      if (!any) { res.time = t + physicsDt; break; }
+    }
+
+    const results = agents.map((a) => a.flight.finish());
+    for (const r of results) res.time = Math.max(res.time, r.time);
+    const allVisited = res.visited === nt;
+    const success = allVisited && results.every((r) => r.outcome !== "crashed" && r.outcome !== "timeLimit");
+    let outcomeText;
+    if (allVisited) {
+      const sec = Math.round(res.allVisitedAt);
+      outcomeText = `All ${nt} targets visited by ${Math.floor(sec / 60)}:${sec % 60 < 10 ? "0" : ""}${sec % 60}`;
+    } else {
+      outcomeText = `${res.visited} of ${nt} targets visited`;
+    }
+    const first = agents[0].flight;
+    return {
+      format: "lettuce/replay@1",
+      kind: "team",
+      name: m.name,
+      engine: "browser",
+      config: replayConfig(m, first.controlDt, first.baseWind),
       result: {
-        complete: result.complete, outcome: result.outcome, outcomeText: result.outcomeText,
-        time: r2(result.time), waypointsReached: result.waypointsReached,
-        minAltitude: r2(result.minAltitude), maxBankDeg: r2(result.maxBankDeg),
-        maxEstError: r2(result.maxEstError), maxCrossTrack: r2(result.maxCrossTrack), rmsCrossTrack: r2(result.rmsCrossTrack),
-        navCoverage: navChecks ? Math.round((navInside / navChecks) * 10000) / 10000 : 1,
+        complete: allVisited, success, outcome: allVisited ? "complete" : "incomplete", outcomeText,
+        time: r2(res.time), targets: nt, visited: res.visited, duplicates: res.duplicates, allVisitedAt: r2(res.allVisitedAt),
+        minSeparation: r2(res.minSeparation), separationLosses: res.separationLosses,
+        messagesSent: res.messagesSent, messagesDelivered: res.messagesDelivered, reallocations: res.reallocations,
       },
       mission: m,
       waypoints: m.waypoints.map((w) => ({ e: w.e, n: w.n, alt: w.alt, speed: w.speed })),
-      events: events.map((e) => ({ t: r2(e.t), kind: e.kind, text: e.text })),
-      fields: ["t", "e", "n", "alt", "speed", "heading", "bank", "gamma", "throttle", "tgtHeading", "tgtAlt", "tgtSpeed", "wp",
-        "estE", "estN", "estAlt", "sigE", "sigN", "corr", "windE", "windN", "trueWindE", "trueWindN", "mode", "gps", "link", "engine"],
-      frames,
+      targets: res.visitedAt.map((v, i) => ({ visitedAt: r2(v), by: res.visitedBy[i] })),
+      fields: REPLAY_FIELDS.concat(["target", "avoid", "heard"]),
+      vehicles: agents.map((a, i) => ({ name: a.name, result: replayResult(results[i]), events: replayEvents(a.flight.events), frames: a.rec.frames })),
     };
+  }
+
+  // The team demo mission (mirrors MissionSpec::teamDemo).
+  function teamDemo(nVehicles = 3) {
+    const m = clone(DEFAULT_MISSION);
+    m.name = "Team survey";
+    m.start = { e: 0, n: 0, alt: 100, headingDeg: 0, speed: 30 };
+    m.waypoints = [[-600, 1400, 120], [300, 2300, 120], [1500, 2600, 130], [2400, 1800, 130], [1700, 1000, 120], [2600, 300, 120], [900, 1700, 120], [-300, 2700, 130]]
+      .map(([e, n, alt]) => ({ e, n, alt, speed: 30 }));
+    m.faults = [];
+    m.team = {
+      vehicles: [...Array(nVehicles).keys()].map((i) => ({ name: `UAV-${i + 1}`, e: 250 * i, n: 0, alt: 100, headingDeg: 0, speed: 30 })),
+      comms: { rateHz: 2, range: 5000, dropRate: 0.1, lostAfter: 5 },
+      separation: { enabled: true, minDistance: 120, verticalBuffer: 30, lookahead: 20, turnDeg: 45 },
+      reallocateAfter: 2,
+    };
+    return normalizeMission(m);
   }
 
   // ---------------------------------------------------------------- Monte Carlo
@@ -1080,7 +1563,7 @@
     return { summary: s, gates, passed: gates.every((x) => x.pass) };
   }
 
-  const api = { simulate, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
+  const api = { simulate, simulateTeam: (m, o) => simulateTeam(normalizeMission(m), o), teamDemo, auctionTasks, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Lettuce = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -21,6 +21,7 @@
 //   HOLD    --GPS back--> MISSION
 //   MISSION/HOLD --GPS lost > gpsRtlAfter, or link lost > linkRtlAfter--> RTL
 //   any     --engine failure--> GLIDE (toward home, then orbit it)
+//   GLIDE   --engine back--> RTL
 //
 // RTL is latched: once it starts, the aircraft goes home, like a real
 // lost-link procedure that an operator would have to re-task.
@@ -37,8 +38,14 @@
 namespace lettuce {
 
 struct Waypoint {
+    Waypoint() = default;
+    Waypoint(const Vec3& p, double speed = 30.0, std::string name = {}, int taskId = -1)
+        : pos(p), airspeed(speed), label(std::move(name)), task(taskId) {}
+
     Vec3 pos;                 // ENU, z = altitude
     double airspeed = 30.0;   // m/s on the leg toward this waypoint
+    std::string label;        // event text name; empty: "WP<n>"
+    int task = -1;            // team missions: which target this visits
 };
 
 struct GuidanceConfig {
@@ -100,7 +107,15 @@ public:
         : wps_(std::move(wps)), g_(g), f_(f) {}
 
     // Launch point: start of the first leg and the RTL destination.
-    void setHome(const Vec3& home) { home_ = home; legStart_ = home; }
+    void setHome(const Vec3& home) { home_ = home; legStart_ = home; routeStart_ = home; }
+
+    // Replaces the route (team re-planning). The first leg starts at `from`.
+    void setRoute(std::vector<Waypoint> wps, const Vec3& from) {
+        wps_ = std::move(wps);
+        index_ = 0;
+        legStart_ = from;
+        routeStart_ = from;
+    }
 
     // One control step. Appends any events (waypoints, mode changes) to `events`.
     AutopilotTargets update(const NavState& nav, const Health& h, double t,
@@ -114,6 +129,16 @@ public:
     const std::vector<Waypoint>& waypoints() const { return wps_; }
     const Vec3& home() const { return home_; }
     const Vec3& legStart() const { return legStart_; }
+    const Vec3& routeStart() const { return routeStart_; }
+
+    // Team missions: at the end of the route, circle the last waypoint
+    // instead of finishing, while teammates may still need help.
+    // `altitude` is the holding altitude (team aircraft each get their own).
+    void setStandBy(bool on, double altitude) {
+        standBy_ = on;
+        standByAlt_ = altitude;
+    }
+    bool standingBy() const { return standingBy_; }
     double loiterRadius() const { return g_.loiterRadius; }
 
 private:
@@ -126,9 +151,13 @@ private:
     FailsafeConfig f_;
     Vec3 home_;
     Vec3 legStart_;
+    Vec3 routeStart_;
     Vec3 holdCenter_;
     Vec3 rtlStart_;
     std::size_t index_ = 0;
+    bool standBy_ = false;
+    double standByAlt_ = 100.0;
+    bool standingBy_ = false;
     FlightMode mode_ = FlightMode::Mission;
     Outcome outcome_ = Outcome::Running;
     AutopilotTargets last_{};

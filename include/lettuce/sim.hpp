@@ -10,12 +10,14 @@
 // then the physics runs until the next control step.
 
 #include <functional>
+#include <memory>
 #include <ostream>
 #include <string>
 #include <vector>
 
 #include "lettuce/aircraft.hpp"
 #include "lettuce/autopilot.hpp"
+#include "lettuce/ekf.hpp"
 #include "lettuce/navigator.hpp"
 #include "lettuce/rng.hpp"
 #include "lettuce/sensors.hpp"
@@ -27,6 +29,7 @@ struct Fault {
     Type type = Type::GpsLoss;
     double start = 0.0;     // s
     double duration = 0.0;  // s; 0 = until the end of the flight
+    int vehicle = 1;        // which aircraft, in a team mission (1-based); ignored when flying alone
     bool activeAt(double t) const { return t >= start && (duration <= 0.0 || t < start + duration); }
 };
 const char* faultTypeName(Fault::Type t);
@@ -60,6 +63,10 @@ struct Frame {
     bool gpsOk = true;         // fault state (truth)
     bool linkOk = true;
     bool engineOk = true;
+    // Team missions only (see team.hpp).
+    int target = -1;           // target being flown to, or -1
+    bool avoiding = false;     // turning away from traffic
+    unsigned heard = 0;        // bit j set: heard from aircraft j in the last second
 };
 
 using FrameObserver = std::function<void(const Frame&)>;
@@ -84,6 +91,15 @@ struct SimResult {
     std::vector<SimEvent> events;
 };
 
+// Team hooks, called each control step. `before` runs ahead of the
+// navigator (to re-plan the route); `after` can adjust the targets it
+// produced (to steer clear of traffic) and set the frame's team fields.
+struct ControlHooks {
+    std::function<void(double t, const NavState& nav, Navigator& navigator, std::vector<SimEvent>& events)> before;
+    std::function<void(double t, const NavState& nav, Navigator& navigator, AutopilotTargets& targets,
+                       Frame& frame, std::vector<SimEvent>& events)> after;
+};
+
 class Simulation {
 public:
     Simulation(Aircraft aircraft, Autopilot autopilot, Navigator nav, SimConfig cfg = {})
@@ -94,7 +110,25 @@ public:
     // Runs until the flight ends (mission complete, returned home, ground
     // contact) or maxTime is reached. If `csv` is non-null, logs one row
     // per control step.
-    SimResult run(std::ostream* csv = nullptr);
+    SimResult run(std::ostream* csv = nullptr) {
+        begin(csv);
+        while (step()) {
+        }
+        return finish();
+    }
+
+    // Stepping interface, so several aircraft can fly in lockstep:
+    // begin(), then step() until it returns false, then finish().
+    void begin(std::ostream* csv = nullptr);
+    bool step();  // one physics step; false once the flight has ended
+    SimResult finish();
+
+    void setHooks(ControlHooks hooks) { hooks_ = std::move(hooks); }
+    bool finished() const { return finished_; }
+    bool linkOk() const { return !linkLost_; }
+    double time() const { return r_.time; }
+    const Frame& lastFrame() const { return f_; }
+    Navigator& navigator() { return nav_; }
 
     // Overrides the aircraft model the autopilot uses for feed-forward
     // (by default, the true one).
@@ -108,10 +142,31 @@ public:
 
 private:
     FrameObserver observer_;
+    ControlHooks hooks_;
     Aircraft ac_;
     Autopilot ap_;
     Navigator nav_;
     SimConfig cfg_;
+
+    // Run state.
+    std::ostream* csv_ = nullptr;
+    SimResult r_;
+    long stepIndex_ = 0;
+    long maxSteps_ = 0;
+    double controlDt_ = 0.0;
+    Vec3 baseWind_;
+    std::unique_ptr<SensorSuite> sensors_;
+    std::unique_ptr<NavEkf> ekf_;
+    Rng gustRng_;
+    Vec3 gust_;
+    double gustA_ = 0.0, gustB_ = 0.0;
+    bool gpsLost_ = false, linkLost_ = false, engineFailed_ = false;
+    bool finished_ = false;
+    Health health_;
+    Frame f_;
+    ControlInputs u_;
+    double xteSumSq_ = 0.0;
+    long xteCount_ = 0;
 };
 
 }  // namespace lettuce
