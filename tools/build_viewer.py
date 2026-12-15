@@ -4,7 +4,8 @@
 Usage:
     ./build/lettuce --replay calm.json
     ./build/lettuce --wind 6 -3 --replay wind.json
-    python3 tools/build_viewer.py docs/index.html calm.json wind.json
+    ./build/lettuce_mc --runs 300 --report mc.json          # optional
+    python3 tools/build_viewer.py docs/index.html calm.json wind.json --mc mc.json
 
 The output is a single self-contained HTML file: open it directly in a
 browser (no server needed) or serve it with GitHub Pages. Replay files are
@@ -27,8 +28,17 @@ def main():
         sys.exit(1)
 
     out_path = pathlib.Path(sys.argv[1])
+    args = sys.argv[2:]
+    montecarlo = None
+    if "--mc" in args:
+        i = args.index("--mc")
+        with open(args[i + 1]) as f:
+            montecarlo = json.load(f)
+        if not str(montecarlo.get("format", "")).startswith("lettuce/montecarlo"):
+            sys.exit(f"{args[i + 1]} is not a Lettuce Monte Carlo report")
+        del args[i:i + 2]
     runs = []
-    for path in sys.argv[2:]:
+    for path in args:
         with open(path) as f:
             data = json.load(f)
         if not str(data.get("format", "")).startswith(("lettuce/replay", "uav-sil-sim/replay")):
@@ -44,12 +54,16 @@ def main():
     html = html.replace(ENGINE_TAG, f"<script>\n{engine}\n</script>")
 
     # Compact JSON, and make sure it can't close the <script> tag early.
-    payload = json.dumps({"runs": runs}, separators=(",", ":")).replace("</", "<\\/")
+    data = {"runs": runs}
+    if montecarlo:
+        data["montecarlo"] = montecarlo
+    payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
     html = html.replace(DATA_PLACEHOLDER, f'<script id="replay-data" type="application/json">{payload}</script>')
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html)
-    print(f"wrote {out_path} with {len(runs)} run(s), {out_path.stat().st_size // 1024} KB")
+    extra = f" and {montecarlo['runs']} Monte Carlo runs" if montecarlo else ""
+    print(f"wrote {out_path} with {len(runs)} replay(s){extra}, {out_path.stat().st_size // 1024} KB")
 
 
 if __name__ == "__main__":

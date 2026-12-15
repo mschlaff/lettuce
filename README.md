@@ -4,7 +4,7 @@ A **software-in-the-loop (SIL) simulator for a small fixed-wing UAV**, written i
 
 **[▶ Live demo: plan, fly and replay missions in your browser](https://mschlaff.github.io/lettuce/)**
 
-Missions sit on a real OpenStreetMap map, so waypoints are real places at real distances. The flight software never sees the true state. It flies on noisy, biased sensors through a navigation EKF, follows the planned path with cross-track guidance, and handles failures with a failsafe state machine. Physics and flight software run at separate rates, the way real flight code does, and every run is deterministic.
+Missions sit on a real OpenStreetMap map, so waypoints are real places at real distances. The flight software never sees the true state. It flies on noisy, biased sensors through a navigation EKF, follows the planned path with cross-track guidance, and handles failures with a failsafe state machine. Physics and flight software run at separate rates, the way real flight code does, and every run is deterministic. A **Monte Carlo harness** flies hundreds of randomized missions on every push and fails the build if safety or accuracy slips.
 
 ![Replay console: GPS lost, dead reckoning home](docs/replay-console.png)
 
@@ -14,22 +14,24 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 
 | Scenario | Result |
 | --- | --- |
-| Crosswind 6.7 m/s, pointing straight at each waypoint | 103 m RMS off the planned route, 228 m worst |
+| Crosswind 6.7 m/s, pointing straight at each waypoint | 104 m RMS off the planned route, 222 m worst |
 | Same wind, **vector-field path following with turn anticipation** | **16 m RMS, 88 m worst** |
 | **EKF** on noisy GPS, compass, airspeed and baro | position within 2.6 m of the truth |
-| EKF on a circle with unknown biases | learns a 3° compass bias as 2.98°, a 4 m baro bias as 3.9 m, the wind within 0.2 m/s |
-| **GPS lost for good** at 1:00, 7 m/s wind | holds, then flies home on dead reckoning; arrives 27 m off, inside its own ±199 m bound |
+| EKF on a circle with unknown biases | learns a 3° compass bias as 2.92°, a 4 m baro bias as 3.9 m, the wind within 0.1 m/s |
+| **GPS lost for good** at 1:00, 7 m/s wind | holds, then flies home on dead reckoning; arrives 73 m off, inside its own ±311 m bound |
 | **Lost link** at 1:20 | returns to launch after the 10 s timeout |
 | **Engine failure** at 1:40 | glides home at best-glide speed and lands 225 m from launch |
+| **Monte Carlo**, 300 runs: random wind, gusts, sensor biases, airframe and failures | every clean run completes, every faulted run ends safely; the true position is inside the EKF's 95% bound 98.6% of the time |
 
 The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise.
 
 ## Browser console: plan, fly and replay
 
-**[Open the live demo](https://mschlaff.github.io/lettuce/)**. The console has two modes, switched in the top-left:
+**[Open the live demo](https://mschlaff.github.io/lettuce/)**. The console has three modes, switched in the top-left:
 
 - **Replay** plays back a recorded flight: a map, live readouts and a timeline you can scrub. The demo page includes seven flights, one for each scenario in the table above.
 - **Plan mission** lets you build your own: click waypoints onto the map or type in their positions, set wind, gusts and failures, and press **Run simulation**. The flight runs in your browser in well under a second and opens in Replay.
+- **Monte Carlo** shows a 300-run batch from the C++ harness: which runs passed, how they spread out, and the worst ones. Click any run to replay it exactly, or fly a new batch on your planned mission.
 
 New to it? **[Reading the console](#reading-the-console)** walks through every part of the screen.
 
@@ -148,6 +150,23 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
 11. **Run simulation.** Flies the mission and switches to Replay. If you flew the same mission before, the previous run is overlaid for comparison.
 12. **Background map.** Dark map, street map or none; hover to read coordinates.
 
+### Monte Carlo mode
+
+![Monte Carlo mode, annotated](docs/guide-mc.png)
+
+Each dot is one complete flight with randomized conditions. The demo page opens on 300 runs from the C++ harness (`lettuce_mc`).
+
+1. **Run on the planned mission.** Flies a new batch on whatever is in Plan mission, in your browser. Choose how many runs and the seed. Untick **Inject random failures** to fly clean runs only. **Stop** keeps the runs finished so far.
+2. **Gates.** The pass/fail checks CI applies, with the value this batch reached and what it needs. See [Monte Carlo testing](#monte-carlo-testing).
+3. **Outcomes.** How every run ended, as a bar and as counts.
+4. **Verdict.** Green when every gate passed; red with the number of failed gates otherwise.
+5. **Axes.** Choose what goes across (a random condition, such as wind speed or compass bias) and up (a result, such as how far off the route the aircraft flew). Plotting a result against a condition shows what it is sensitive to.
+6. **Chart.** Dot color is the outcome, using the legend above. A filled dot had no failure; a ring had a failure injected. Click a dot to select that run.
+7. **Gate line.** The dashed amber line is the gate for the plotted result, when there is one.
+8. **Selected run.** The exact conditions of that run (wind, gusts, biases, how heavy and draggy the airframe was, and any failure) and its results.
+9. **Replay this run.** Re-creates the run from the seed and its number and opens it in Replay, so you can watch exactly what went wrong. `lettuce_mc --seed S --run N` prints the same run as a mission file.
+10. **Worst runs.** The eight worst runs by the plotted result. Change the **Up** axis to rank by something else.
+
 ### Colors
 
 | Color | Means |
@@ -202,6 +221,12 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
 
 **RK4 / Euler, physics rate, control rate.** How the simulator advances time. The physics updates 100 times a second, and the flight software runs 50 times a second, like real flight computers.
 
+**Monte Carlo.** Running the same mission many times with randomly drawn conditions, to see how often it succeeds and how bad the bad cases get, rather than trusting one hand-picked flight.
+
+**Gate.** A pass/fail threshold on a Monte Carlo batch. CI fails the build if any gate fails.
+
+**95th percentile (p95).** The value that 95% of runs are at or below. It tracks the bad cases without being set by a single outlier.
+
 **Replay file, mission file.** A mission file is the input: waypoints, wind, faults and settings. A replay file is the recorded result. Both are plain JSON, and the C++ simulator and the browser read the same formats.
 
 ## Flight software
@@ -213,7 +238,7 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
 - **Half-plane waypoint switching** as well as an acceptance radius, so a near miss never turns into circling back.
 - **Orbit following** for holding and loitering.
 
-### Navigation: sensors and a 7-state EKF
+### Navigation: sensors and a 9-state EKF
 
 | Sensor | Model |
 | --- | --- |
@@ -223,8 +248,9 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
 | Barometer | constant 4 m bias + noise, 10 Hz |
 | Attitude | bank and flight path angle + noise, 50 Hz |
 
-The filter estimates `[east, north, altitude, wind E, wind N, heading bias, baro bias]`:
+The filter estimates `[east, north, altitude, wind E, wind N, heading bias, baro bias, gust E, gust N]`:
 
+- **Wind in two parts:** a slowly drifting mean wind, plus a gust that fades back to zero over a few seconds (a first-order Gauss-Markov process). Keeping them apart lets the filter follow gusts while GPS is up without forgetting the mean wind it needs for dead reckoning when GPS drops. Monte Carlo testing is what showed this was needed; see [what it found](#what-it-found).
 - **Prediction:** it uses the airspeed, heading and flight-path-angle readings.
 - **Measurement updates:** these fuse GPS position, GPS velocity and baro one scalar at a time, so there's no matrix inverse.
 - **Why turns matter:** wind and heading bias both shift the predicted ground velocity, so on a straight line they trade off, and turns are what make them separately observable.
@@ -277,6 +303,57 @@ pos'   = V·[cos γ sin ψ,  cos γ cos ψ,  sin γ] + wind + gusts      (ENU)
 - **Frames:** world is local ENU, heading is a compass heading, and the body frame is FLU.
 - **Attitude:** available as a quaternion.
 
+## Monte Carlo testing
+
+A single flight shows the system can work; it doesn't show how often it does. `lettuce_mc` flies the mission hundreds of times, each with randomly drawn conditions, and checks the results against pass/fail **gates**. CI runs 500 flights on every push.
+
+```bash
+./build/lettuce_mc --runs 500 --report mc.json   # ~3 s on 4 cores; exits 1 if a gate fails
+./build/lettuce_mc --seed 1 --run 133            # print run 133 as a mission file, to replay it
+```
+
+### What is randomized
+
+| Condition | Range |
+| --- | --- |
+| Wind | 0 to 10 m/s, from any direction |
+| Gusts | 0 to 2 m/s |
+| Compass bias | ±5° |
+| Barometer bias | ±8 m |
+| Sensor noise | a new seed every run |
+| Mass, drag, thrust | ±10%, ±15%, ±10% of nominal |
+| Failure (30% of runs) | GPS loss, lost link or engine failure, at a random time; GPS and link losses are brief or permanent |
+
+The autopilot always flies with the **nominal** aircraft numbers in its feed-forward, while the simulated aircraft is the dispersed one, so the controllers have to cope with an airframe that isn't what they were tuned for. Each run is drawn from the batch seed and the run number alone, so any run can be re-created exactly, and the results are identical however many threads fly them.
+
+### Gates
+
+| Gate | Needs | 300-run demo |
+| --- | --- | --- |
+| Clean runs complete the mission | ≥ 99% | 100% |
+| Runs with a failure end safely: anything but a crash or running out of time | ≥ 99% | 100% |
+| Off route, RMS, 95th percentile of clean runs | ≤ 30 m | 17.5 m |
+| Worst position error, 95th percentile of clean runs | ≤ 8 m | 2.9 m |
+| Time the true position is inside the EKF's 95% bound | 85% to 99.5% | 98.6% |
+
+The last gate has an upper limit as well as a lower one: a filter that's inside its bound 100% of the time is claiming more uncertainty than it has, which makes its failsafe decisions needlessly cautious.
+
+Of the 300 demo runs, 237 completed the mission, 29 returned to launch, 28 glided home after an engine failure and 6 made a controlled forced landing short of home. That's the expected result when the engine stops beyond gliding range, so it counts as safe.
+
+### What it found
+
+The first batch failed the coverage gate. The filter had only one wind state, tuned to stay steady for dead reckoning, so it couldn't follow gusts. It was inside its 95% bound only 91% of the time, one run only 29% of the time, and dead reckoning after GPS loss drifted up to 715 m. Letting the wind state move faster fixed long GPS outages but broke short ones, because the filter then forgot the wind as soon as GPS dropped.
+
+Splitting the wind into a slow mean and a fast-fading gust fixed both:
+
+| | Single wind state | Mean wind + gust |
+| --- | --- | --- |
+| Time inside the 95% bound | 91% | 98.6% |
+| Worst single run | 29% | 94% |
+| Position error after permanent GPS loss, worst | 715 m | 279 m |
+
+Every existing test passed unchanged with the new filter. None of the hand-picked scenarios had shown the problem; it took the spread of conditions to find it.
+
 ## Build and run
 
 Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
@@ -284,7 +361,8 @@ Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
 ```bash
 cmake -S . -B build
 cmake --build build -j
-./build/lettuce_tests               # 36 tests
+./build/lettuce_tests               # 41 tests
+./build/lettuce_mc --runs 300       # Monte Carlo batch with pass/fail gates
 ./build/lettuce --csv run.csv       # fly the demo mission and log telemetry
 python3 tools/plot_run.py run.csv   # plot it, with the EKF estimate (needs matplotlib)
 ```
@@ -307,7 +385,8 @@ Every run prints its outcome, how far off the route it flew (RMS and worst) and 
 To bundle replays into the console page:
 
 ```bash
-python3 tools/build_viewer.py docs/index.html calm.json wind.json
+./build/lettuce_mc --runs 300 --report mc.json      # optional: a Monte Carlo batch for the Monte Carlo view
+python3 tools/build_viewer.py docs/index.html calm.json wind.json --mc mc.json
 ```
 
 ### Mission files
@@ -333,7 +412,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 
 ### Testing
 
-- **36 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
+- **41 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
   - guidance geometry
   - path following against direct-to-waypoint
   - EKF accuracy and bias learning
@@ -342,14 +421,16 @@ Wind is given as a speed and the compass direction it blows from, like a weather
   - every failsafe
   - mission file round trips
   - the random generator against JavaScript reference values
+  - Monte Carlo reproducibility, independence from thread count, and gates that catch a regression
 - **`tools/parity_suite.sh`** flies 15 scenarios in both engines and fails if the true or estimated position, the event log or the outcome differ.
-- **CI** runs both on every push.
+- **`tools/mc_parity.js`** re-flies a C++ Monte Carlo report in JavaScript and checks every run's results match.
+- **CI** runs all of these on every push, plus a 500-run Monte Carlo batch whose gates must pass (60 runs in the sanitizer build).
 
 ## Architecture
 
 ```
  Aircraft model ──truth──▶ Sensors ──readings──▶ EKF ──nav state──▶ Navigator ──targets──▶ Autopilot ──┐
- (RK4, wind, gusts,        (noise, bias,         (7 states)         (guidance,              (3 PID      │
+ (RK4, wind, gusts,        (noise, bias,         (9 states)         (guidance,              (3 PID      │
   engine failure)           rates, dropouts)                         failsafes)              loops)     │
        ▲                                                                                     inputs     │
        └────────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -360,7 +441,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 | --- | --- |
 | `include/lettuce/aircraft.hpp`, `src/aircraft.cpp` | Dynamics model, integrators, attitude |
 | `include/lettuce/sensors.hpp`, `src/sensors.cpp` | Sensor models |
-| `include/lettuce/ekf.hpp`, `src/ekf.cpp` | 7-state navigation EKF |
+| `include/lettuce/ekf.hpp`, `src/ekf.cpp` | 9-state navigation EKF |
 | `include/lettuce/nav_state.hpp` | What the flight software believes (estimate, or truth with sensors off) |
 | `include/lettuce/navigator.hpp`, `src/navigator.cpp` | Guidance and the mission/failsafe state machine |
 | `include/lettuce/autopilot.hpp`, `src/autopilot.cpp` | Course, altitude and airspeed loops; glide mode |
@@ -368,12 +449,14 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 | `include/lettuce/sim.hpp`, `src/sim.cpp` | Multi-rate loop, faults, gusts, outcomes, events |
 | `include/lettuce/rng.hpp` | Seeded generator shared bit for bit with JavaScript |
 | `include/lettuce/mission.hpp`, `src/mission.cpp` | Mission files: parse, validate, build a simulation; geographic origin and lat/lon conversion |
+| `include/lettuce/montecarlo.hpp`, `src/montecarlo.cpp` | Randomized runs, parallel runner, statistics, gates and reports |
+| `src/main.cpp`, `src/mc_main.cpp` | The `lettuce` and `lettuce_mc` command-line tools |
 | `include/lettuce/replay.hpp`, `src/replay.cpp` | JSON replay recorder |
 | `include/lettuce/json.hpp`, `src/json.cpp` | Small dependency-free JSON parser |
 | `include/lettuce/math.hpp` | `Vec3`, `Quat`, angle wrapping, units |
 | `web/engine.js` | JavaScript port of all of the above |
-| `web/viewer.html` | Browser console: planner and replay (vanilla JS + canvas), OpenStreetMap basemap and place search |
-| `tools/parity.js`, `tools/parity_suite.sh` | C++ vs JavaScript parity checks |
+| `web/viewer.html` | Browser console: planner, replay and Monte Carlo (vanilla JS + canvas), OpenStreetMap basemap and place search |
+| `tools/parity.js`, `tools/parity_suite.sh`, `tools/mc_parity.js` | C++ vs JavaScript parity checks |
 | `tools/build_viewer.py`, `tools/plot_run.py` | Bundle replays into a page; plot a CSV log |
 
 ## Design decisions
@@ -384,6 +467,8 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 - **Course control, not heading control,** for path following. Holding a heading in a crosswind still drifts off the line, while holding a course over the ground doesn't.
 - **RTL is latched.** Once a lost-link or long GPS-loss return starts, the aircraft keeps going home even if the link or GPS comes back, like a real procedure an operator has to re-task.
 - **Feed-forward for the physics we know, feedback for what we don't.** This applies to both the throttle and the glide angle.
+- **Test the distribution, not the demo.** Hand-picked scenarios all passed with a filter that was overconfident in gusty wind. Monte Carlo gates on percentiles, and on the filter's honesty, catch what a few examples miss.
+- **The autopilot doesn't know the true airframe.** Monte Carlo varies mass, drag and thrust, but the feed-forward keeps using the nominal numbers, as real flight software would.
 - **Point-mass model first.** A 3-DOF model with first-order attitude response captures the guidance and control behavior that matters at mission level, and it's fast and easy to verify.
 - **One flight model, two runtimes.** The browser engine mirrors the C++ step for step, including the order of random draws, and CI fails if they ever disagree.
 - **No dependencies,** so it builds anywhere, including embedded-style toolchains.
@@ -396,7 +481,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 - [x] Sensor models and a navigation EKF
 - [x] Fault injection, failsafe state machine and gusts
 - [x] Real-world maps: OpenStreetMap basemap, place search, lat/lon waypoints
-- [ ] **Monte Carlo testing:** hundreds of runs with random wind, noise and faults; success rate and worst-case drift as CI gates
+- [x] Monte Carlo testing: hundreds of randomized runs with pass/fail gates in CI, and a browser view to explore them
 - [ ] **Camera target localization:** project an image pixel to a ground point using the attitude quaternion
 - [ ] **Multi-vehicle coordination:** N aircraft, task allocation, deconfliction, messaging with packet loss
 - [ ] **MAVLink interface** so a ground station like QGroundControl can fly the simulator

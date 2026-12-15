@@ -44,7 +44,38 @@
     grid-template-rows: auto minmax(0, 1fr) auto;
     grid-template-areas: "head head head" "left map right" "foot foot foot";
   }
-  body[data-mode="replay"] .plan-only, body[data-mode="plan"] .replay-only { display: none !important; }
+  body[data-mode="replay"] .plan-only, body[data-mode="plan"] .replay-only,
+  body[data-mode="mc"] .plan-only, body[data-mode="mc"] .replay-only, body[data-mode="mc"] .map, body[data-mode="mc"] .foot,
+  body[data-mode="replay"] .mc-only, body[data-mode="plan"] .mc-only { display: none !important; }
+  .mc-view { grid-area: map; display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; position: relative; }
+  body[data-mode="mc"] .app { grid-template-rows: auto minmax(0, 1fr) 0; }
+  .mc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 14px; border-bottom: 1px solid var(--rule); }
+  .mc-tools label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--dim); }
+  .mc-tools select { font: 500 14px var(--cond); color: var(--text); }
+  .mc-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; font-size: 12px; color: var(--dim); }
+  .mc-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .mc-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .mc-legend i.ring { background: none !important; border: 2px solid var(--dim); width: 10px; height: 10px; }
+  .mc-chart { position: relative; min-height: 0; }
+  .mc-chart canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+  .gates { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .gates li { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; font-size: 13px; }
+  .gates .chip { font: 600 12px/1 var(--cond); padding: 3px 6px; border-radius: 3px; border: 1px solid currentColor; }
+  .gates .pass { color: var(--ok); } .gates .fail { color: var(--bad); }
+  .gates b { font: 600 14px var(--cond); }
+  .gates small { display: block; color: var(--dim); font-size: 12px; }
+  .outbar { display: flex; height: 12px; border-radius: 3px; overflow: hidden; background: var(--ground); margin-bottom: 10px; }
+  .outbar i { display: block; height: 100%; }
+  .mc-progress { margin-top: 10px; font-size: 13px; color: var(--dim); display: grid; gap: 6px; }
+  .mc-progress .bar { height: 6px; }
+  .mc-progress .bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--friendly); border-radius: 2px; }
+  .mc-worst { list-style: none; margin: 0; padding: 0; }
+  .mc-worst button { width: 100%; display: grid; grid-template-columns: 56px 1fr auto; gap: 6px; align-items: baseline; text-align: left; background: none; border: 0; border-bottom: 1px dashed var(--rule); padding: 6px 2px; cursor: pointer; font-size: 13px; color: var(--text); }
+  .mc-worst button:hover, .mc-worst button.sel { background: var(--panel-2); }
+  .mc-worst b { font: 600 14px var(--cond); }
+  .mc-worst small { color: var(--dim); text-align: right; }
+  .mc-sel h3 { margin: 0 0 8px; font: 600 18px var(--cond); }
+  .mc-sel .row-btns .btn { flex: 1; }
 
   /* header */
   header {
@@ -260,6 +291,8 @@
   @media (max-width: 900px) {
     .app { height: auto; min-height: 100vh; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 56vh auto auto auto; grid-template-areas: "head" "map" "foot" "right" "left"; overflow-x: hidden; }
     body[data-mode="plan"] .app { grid-template-areas: "head" "map" "foot" "left" "right"; }
+    body[data-mode="mc"] .app { grid-template-rows: auto 56vh 0 auto auto; grid-template-areas: "head" "map" "foot" "left" "right"; }
+    .mc-legend { margin-left: 0; }
     header { flex-wrap: wrap; gap: 10px; }
     .brand span { display: none; }
     .run { order: 3; flex-basis: 100%; }
@@ -282,6 +315,7 @@
     <div class="modes" role="group" aria-label="Mode">
       <button type="button" id="modeReplay" aria-pressed="true">Replay</button>
       <button type="button" id="modePlan" aria-pressed="false">Plan mission</button>
+      <button type="button" id="modeMc" aria-pressed="false">Monte Carlo</button>
     </div>
     <div class="run replay-only">
       <label class="sr" for="runSelect">Run</label>
@@ -289,6 +323,7 @@
       <span id="status" class="status"></span>
     </div>
     <div class="run plan-only"><span class="hint" style="margin:0">Click the map to add waypoints, drag to move them, then run the simulation.</span></div>
+    <div class="run mc-only"><span class="status" id="mcStatus" hidden></span><span class="hint" id="mcHeadline" style="margin:0"></span></div>
     <button class="btn replay-only" id="openBtn" type="button">Open replay file</button>
     <a class="btn help" href="https://github.com/mschlaff/lettuce#reading-the-console" target="_blank" rel="noopener">How to read this</a>
     <input id="fileInput" type="file" accept=".json,application/json" hidden>
@@ -297,6 +332,24 @@
 
   <!-- LEFT RAIL -->
   <aside class="rail left" aria-label="Mission">
+    <div class="mc-only">
+      <div class="section">
+        <h2>Monte Carlo</h2>
+        <p class="hint" id="mcSource">Fly one mission many times with random wind, gusts, sensor errors, aircraft differences and failures, and check the results against pass/fail gates.</p>
+        <div class="fields">
+          <label>Runs <select id="mcRuns"><option>50</option><option selected>100</option><option>200</option><option>500</option></select></label>
+          <label>Seed <input type="number" id="mcSeed" value="1" min="0" step="1"></label>
+          <label class="check"><input type="checkbox" id="mcFaults" checked><span>Inject random failures<small>30% of runs get a GPS loss, lost link or engine failure</small></span></label>
+        </div>
+        <button class="btn add-btn" id="mcRunBtn" type="button">Run on the planned mission</button>
+        <div class="mc-progress" id="mcProgress" hidden>
+          <div class="bar"><i id="mcBar"></i></div>
+          <div><span id="mcProgText"></span> <button class="btn small" id="mcCancel" type="button">Stop</button></div>
+        </div>
+      </div>
+      <div class="section"><h2>Gates</h2><ul class="gates" id="mcGates"><li class="hint">No results yet.</li></ul></div>
+      <div class="section"><h2>Outcomes</h2><div class="outbar" id="mcOutbar"></div><ul class="key" id="mcOutKey"></ul></div>
+    </div>
     <div class="replay-only">
       <div class="section">
         <h2>Map key</h2>
@@ -414,8 +467,26 @@
     </div>
   </main>
 
+  <!-- MONTE CARLO CHART -->
+  <main class="mc-view mc-only" id="mcView">
+    <div class="mc-tools">
+      <label>Across <select id="mcX"></select></label>
+      <label>Up <select id="mcY"></select></label>
+      <div class="mc-legend" id="mcLegend"></div>
+    </div>
+    <div class="mc-chart" id="mcChartWrap"><canvas id="mcChart" aria-label="Monte Carlo runs. Click a dot to see that run."></canvas></div>
+    <div class="empty" id="mcEmpty">
+      <h1>No Monte Carlo results yet</h1>
+      <p>Press <b>Run on the planned mission</b> to fly the mission in Plan mode many times, or open a report made with <code>lettuce_mc --report mc.json</code>.</p>
+    </div>
+  </main>
+
   <!-- RIGHT RAIL -->
   <aside class="rail right" aria-label="Telemetry and settings">
+    <div class="mc-only">
+      <div class="section mc-sel"><h2>Selected run</h2><div id="mcSel"><p class="hint">Click a dot in the chart, or a run below.</p></div></div>
+      <div class="section"><h2 id="mcWorstTitle">Worst runs</h2><ol class="mc-worst" id="mcWorst"></ol></div>
+    </div>
     <div class="replay-only">
       <div class="section">
         <h2>Telemetry</h2>
@@ -683,6 +754,11 @@
       try { data = JSON.parse(reader.result); } catch { toast(`${file.name} isn't valid JSON.`); return; }
       if (data && typeof data.format === "string" && /^(lettuce|uav-sil-sim)\/mission@/.test(data.format)) {
         try { loadPlan(Sim.normalizeMission(data)); setMode("plan"); toast(`Loaded mission ${data.name || file.name}.`); }
+        catch (e) { toast(`${file.name}: ${e.message}`); }
+        return;
+      }
+      if (data && typeof data.format === "string" && /^lettuce\/montecarlo@/.test(data.format)) {
+        try { setMc(mcFromReport(data, data.engine === "cpp" ? "cpp" : "browser")); setMode("mc"); toast(`Loaded ${data.runs} Monte Carlo runs.`); }
         catch (e) { toast(`${file.name}: ${e.message}`); }
         return;
       }
@@ -1969,6 +2045,199 @@
   $("importMission").addEventListener("click", () => $("missionFile").click());
   $("missionFile").addEventListener("change", () => { const f = $("missionFile").files[0]; if (f) loadFile(f); $("missionFile").value = ""; });
 
+  // ================================================================ Monte Carlo
+  // Results come from a C++ report (lettuce_mc --report) bundled in the page
+  // or opened as a file, or from flying the planned mission in the browser.
+  // Either way each row is one run, and any run can be re-created exactly
+  // with Lettuce.disperse(base, dispersions, seed, run) and replayed.
+  const MC_X = [["windSpeed", "Wind speed", "m/s"], ["gustSigma", "Gusts", "m/s"], ["headingBiasDeg", "Compass bias", "°"],
+    ["baroBias", "Baro bias", "m"], ["massFactor", "Mass vs nominal", "×"], ["dragFactor", "Drag vs nominal", "×"], ["run", "Run number", ""]];
+  const MC_Y = [["rmsCrossTrack", "Off route, average (RMS)", "m", "maxRmsCrossTrackP95"], ["maxCrossTrack", "Off route, worst", "m"],
+    ["maxEstError", "Position error, worst", "m", "maxNavErrorP95"], ["navCoverage", "Time inside the 95% bound", "%", "minNavCoverage"],
+    ["time", "Flight time", "s"]];
+  const OUTCOMES = [["complete", "Mission complete", "#8fd46b"], ["rtl", "Returned to launch", "#6fd3e3"], ["glidedHome", "Glided home", "#f0a93b"],
+    ["forcedLanding", "Forced landing", "#e7735f"], ["crashed", "Crashed", "#f08a7a"], ["timeLimit", "Time limit", "#f08a7a"]];
+  const OUT_COLOR = Object.fromEntries(OUTCOMES.map(([k, , c]) => [k, c]));
+  const OUT_LABEL = Object.fromEntries(OUTCOMES.map(([k, l]) => [k, l]));
+  let mc = null, mcSel = -1, mcJob = null;
+  const mcChart = $("mcChart"), mcctx = mcChart.getContext("2d");
+  let cw = 0, chh = 0, mcPts = [];
+
+  $("mcX").innerHTML = MC_X.map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+  $("mcY").innerHTML = MC_Y.map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+  $("mcLegend").innerHTML = OUTCOMES.filter(([k]) => k !== "timeLimit").map(([, l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join("")
+    + `<span><i class="ring"></i>Ring: a failure was injected</span>`;
+  $("mcX").addEventListener("change", drawMc);
+  $("mcY").addEventListener("change", () => { renderMcPanels(); drawMc(); });
+
+  function setMc(data) {
+    mc = data;
+    mc.F = Object.fromEntries(mc.fields.map((k, i) => [k, i]));
+    mcSel = -1;
+    renderMcPanels(); drawMc();
+  }
+  function mcFromReport(rep, source) {
+    return {
+      source, seed: rep.seed, base: Sim.normalizeMission(rep.baseMission), dispersions: rep.dispersions,
+      fields: rep.fields, rows: rep.rows, summary: rep.summary, gates: rep.gates, passed: rep.passed,
+    };
+  }
+
+  const fmtGate = (g) => /%/.test(g.limit) ? `${(g.value * 100).toFixed(1)}%` : `${g.value.toFixed(1)} m`;
+  function renderMcPanels() {
+    const has = !!(mc && mc.rows.length);
+    $("mcEmpty").hidden = has;
+    $("mcStatus").hidden = !has || !!mcJob;
+    if (!has) { $("mcHeadline").textContent = ""; $("mcGates").innerHTML = `<li class="hint">No results yet.</li>`; $("mcOutbar").innerHTML = ""; $("mcOutKey").innerHTML = ""; $("mcWorst").innerHTML = ""; return; }
+    const failed = mc.gates.filter((g) => !g.pass).length;
+    $("mcStatus").textContent = failed ? `${failed} gate${failed > 1 ? "s" : ""} failed` : "All gates passed";
+    $("mcStatus").className = "status " + (failed ? "bad" : "ok");
+    $("mcHeadline").textContent = `${mc.rows.length} runs of ${mc.base.name}, seed ${mc.seed}`;
+    $("mcSource").textContent = `${mc.rows.length} runs of “${mc.base.name}”, seed ${mc.seed}, flown ${mc.source === "cpp" ? "by the C++ simulator (lettuce_mc)" : "in your browser"}. ${mc.summary.faultedRuns} had a failure injected.`;
+    $("mcGates").innerHTML = mc.gates.map((g) => `<li><span class="chip ${g.pass ? "pass" : "fail"}">${g.pass ? "PASS" : "FAIL"}</span><span>${esc(g.name)}<small>needs ${esc(g.limit)}</small></span><b>${fmtGate(g)}</b></li>`).join("");
+    const counts = mc.summary.outcomes, n = mc.rows.length;
+    const present = OUTCOMES.filter(([k]) => counts[k]);
+    $("mcOutbar").innerHTML = present.map(([k, l, c]) => `<i style="width:${(100 * counts[k]) / n}%;background:${c}" title="${l}"></i>`).join("");
+    $("mcOutKey").innerHTML = present.map(([k, l, c]) => `<li><span class="sw" style="border-top-color:${c}"></span>${l}<b style="margin-left:auto">${counts[k]}</b></li>`).join("");
+    // Worst runs by the plotted metric (lowest coverage is worst).
+    const yk = $("mcY").value, F = mc.F, low = yk === "navCoverage";
+    const order = mc.rows.map((r, i) => i).sort((a, b) => (low ? 1 : -1) * (mc.rows[a][F[yk]] - mc.rows[b][F[yk]]));
+    $("mcWorstTitle").textContent = `Worst runs by ${MC_Y.find(([k]) => k === yk)[1].replace(/^./, (c) => c.toLowerCase())}`;
+    $("mcWorst").innerHTML = order.slice(0, 8).map((i) => {
+      const r = mc.rows[i];
+      return `<li><button type="button" data-i="${i}" class="${i === mcSel ? "sel" : ""}"><b>Run ${r[F.run]}</b><span>${fmtMcVal(yk, r[F[yk]])}</span><small>${OUT_LABEL[r[F.outcome]] || r[F.outcome]}</small></button></li>`;
+    }).join("");
+    renderMcSel();
+  }
+  const fmtMcVal = (k, v) => k === "navCoverage" ? `${(v * 100).toFixed(1)}%` : k === "time" ? fmtTime(v, false) : `${v.toFixed(1)} m`;
+  $("mcWorst").addEventListener("click", (e) => { const b = e.target.closest("button[data-i]"); if (b) selectMc(+b.dataset.i); });
+
+  function renderMcSel() {
+    if (!mc || mcSel < 0) { $("mcSel").innerHTML = `<p class="hint">Click a dot in the chart, or a run below.</p>`; return; }
+    const r = mc.rows[mcSel], F = mc.F;
+    const pct = (f) => `${f >= 1 ? "+" : "−"}${Math.abs((f - 1) * 100).toFixed(1)}%`;
+    const fault = r[F.fault] ? `${FAULT_LABEL[r[F.fault]]} at ${fmtTime(r[F.faultStart], false)}${r[F.faultDuration] > 0 ? ` for ${r[F.faultDuration]} s` : ", for good"}` : "None";
+    const rows = [
+      ["Outcome", OUT_LABEL[r[F.outcome]] || r[F.outcome]], ["Failure", fault],
+      ["Wind", r[F.windSpeed] ? `${r[F.windSpeed].toFixed(1)} m/s from ${pad3(r[F.windFromDeg])}°` : "Calm"], ["Gusts", `${r[F.gustSigma].toFixed(1)} m/s`],
+      ["Compass bias", `${r[F.headingBiasDeg].toFixed(1)}°`], ["Baro bias", `${r[F.baroBias].toFixed(1)} m`],
+      ["Mass, drag, thrust", `${pct(r[F.massFactor])}, ${pct(r[F.dragFactor])}, ${pct(r[F.thrustFactor])}`],
+      ["Flight time", fmtTime(r[F.time], false)], ["Off route, average", `${r[F.rmsCrossTrack].toFixed(1)} m`],
+      ["Off route, worst", `${r[F.maxCrossTrack].toFixed(0)} m`], ["Position error, worst", `${r[F.maxEstError].toFixed(1)} m`],
+      ["Inside 95% bound", `${(r[F.navCoverage] * 100).toFixed(1)}%`],
+    ];
+    $("mcSel").innerHTML = `<h3>Run ${r[F.run]}</h3><dl class="kv">${rows.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join("")}</dl>
+      <div class="row-btns"><button class="btn add-btn" id="mcReplay" type="button">Replay this run</button></div>
+      <p class="hint" style="margin-top:8px">Re-creates this exact run (seed ${mc.seed}, run ${r[F.run]}) and flies it again. Same as <code>lettuce_mc --seed ${mc.seed} --run ${r[F.run]}</code>.</p>`;
+    $("mcReplay").addEventListener("click", () => replayMc(mcSel));
+  }
+  function selectMc(i) { mcSel = i; renderMcPanels(); drawMc(); }
+
+  function replayMc(i) {
+    const r = mc.rows[i];
+    const { mission } = Sim.disperse(mc.base, mc.dispersions, mc.seed, r[mc.F.run]);
+    let replay;
+    try { replay = Sim.simulate(mission); } catch (e) { toast(`Can't replay: ${e.message}`); return; }
+    replay.name = `${mission.name} (Monte Carlo seed ${mc.seed})`;
+    setRuns(runs.concat([replay]), runs.length);
+    setMode("replay");
+    t = 0; playing = true; lastTick = performance.now(); updatePlayIcon();
+  }
+
+  // Scatter plot: one dot per run.
+  function drawMc() {
+    if (mode !== "mc" || !cw) return;
+    const ctx = mcctx;
+    ctx.clearRect(0, 0, cw, chh); ctx.fillStyle = C.ground; ctx.fillRect(0, 0, cw, chh);
+    mcPts = [];
+    if (!mc || !mc.rows.length) return;
+    const F = mc.F, xk = $("mcX").value, yk = $("mcY").value;
+    const xs = mc.rows.map((r) => r[F[xk]]), ys = mc.rows.map((r) => (yk === "navCoverage" ? r[F[yk]] * 100 : r[F[yk]]));
+    const yDef = MC_Y.find(([k]) => k === yk), xDef = MC_X.find(([k]) => k === xk);
+    let x0 = Math.min(...xs), x1 = Math.max(...xs); if (x1 - x0 < 1e-9) { x0 -= 1; x1 += 1; }
+    const xp = (x1 - x0) * 0.05; x0 -= xp; x1 += xp;
+    let y0 = yk === "navCoverage" ? Math.max(0, Math.min(...ys) - 5) : 0, y1 = Math.max(...ys);
+    // Show the gate threshold on charts that have one.
+    const gateLimit = yDef[3] ? (yk === "navCoverage" ? Sim.DEFAULT_GATES[yDef[3]] * 100 : Sim.DEFAULT_GATES[yDef[3]]) : null;
+    if (gateLimit != null) y1 = Math.max(y1, gateLimit), y0 = Math.min(y0, gateLimit - 2);
+    y1 += (y1 - y0) * 0.08 || 1;
+    if (yk === "navCoverage") y1 = Math.min(y1, 100.5);
+    const L = 58, R = 18, T = 16, B = 44;
+    const X = (v) => L + ((v - x0) / (x1 - x0)) * (cw - L - R), Y = (v) => chh - B - ((v - y0) / (y1 - y0)) * (chh - T - B);
+    // axes and grid
+    ctx.font = FONT(500, 12); ctx.fillStyle = C.dim; ctx.strokeStyle = C.ruleSoft; ctx.lineWidth = 1;
+    const ys0 = niceStep((chh - T - B) / (y1 - y0), 40);
+    for (let v = Math.ceil(y0 / ys0) * ys0; v <= y1; v += ys0) {
+      const y = Math.round(Y(v)) + .5; ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(cw - R, y); ctx.stroke();
+      ctx.textAlign = "right"; ctx.fillText(`${+v.toFixed(2)}${yDef[2] === "%" ? "%" : ""}`, L - 6, y + 4);
+    }
+    const xs0 = niceStep((cw - L - R) / (x1 - x0), 70);
+    ctx.textAlign = "center";
+    for (let v = Math.ceil(x0 / xs0) * xs0; v <= x1; v += xs0) ctx.fillText(`${+v.toFixed(3)}`, X(v), chh - B + 16);
+    ctx.fillStyle = C.text; ctx.font = FONT(600, 13);
+    ctx.fillText(`${xDef[1]}${xDef[2] ? ` (${xDef[2]})` : ""}`, L + (cw - L - R) / 2, chh - 8);
+    ctx.save(); ctx.translate(14, T + (chh - T - B) / 2); ctx.rotate(-Math.PI / 2);
+    ctx.fillText(`${yDef[1]}${yDef[2] && yDef[2] !== "%" ? ` (${yDef[2]})` : ""}`, 0, 0); ctx.restore();
+    ctx.textAlign = "left";
+    if (gateLimit != null) {
+      const y = Y(gateLimit);
+      ctx.strokeStyle = C.caution; ctx.setLineDash([6, 5]); ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(cw - R, y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = C.caution; ctx.font = FONT(600, 12);
+      ctx.fillText(yk === "navCoverage" ? "gate: the average must stay above this" : "gate: 95% of clean runs must stay below this", L + 6, y - 6);
+    }
+    // dots
+    mc.rows.forEach((r, i) => {
+      const x = X(xs[i]), y = Y(ys[i]), c = OUT_COLOR[r[F.outcome]] || C.text;
+      mcPts.push([x, y, i]);
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2);
+      if (r[F.fault]) { ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.stroke(); }
+      else { ctx.fillStyle = c; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1; }
+    });
+    if (mcSel >= 0) {
+      const [x, y] = mcPts[mcSel];
+      ctx.strokeStyle = C.text; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = C.text; ctx.font = FONT(600, 13); ctx.fillText(`Run ${mc.rows[mcSel][F.run]}`, Math.min(x + 12, cw - 60), Math.max(y - 10, 14));
+    }
+  }
+  mcChart.addEventListener("click", (e) => {
+    let best = -1, bd = 12;
+    for (const [x, y, i] of mcPts) { const d = Math.hypot(x - e.offsetX, y - e.offsetY); if (d < bd) { bd = d; best = i; } }
+    if (best >= 0) selectMc(best);
+  });
+
+  // Fly Monte Carlo on the planned mission, in small batches so the page stays responsive.
+  $("mcRunBtn").addEventListener("click", () => {
+    if (mcJob) return;
+    let base;
+    try { base = Sim.normalizeMission(plan); } catch (e) { toast(`The planned mission isn't valid: ${e.message}`); return; }
+    const n = +$("mcRuns").value, seed = Math.max(0, Math.floor(+$("mcSeed").value || 0)) >>> 0;
+    const dispersions = Object.assign({}, Sim.DEFAULT_DISPERSIONS, { faultProbability: $("mcFaults").checked ? Sim.DEFAULT_DISPERSIONS.faultProbability : 0 });
+    const rows = [];
+    const job = { stop: false };
+    mcJob = job;
+    $("mcRunBtn").disabled = true; $("mcProgress").hidden = false;
+    const t0 = performance.now();
+    const step = () => {
+      if (job.stop) return finish();
+      const until = performance.now() + 40;
+      while (rows.length < n && performance.now() < until) rows.push(Sim.mcRun(base, dispersions, seed, rows.length));
+      $("mcBar").style.width = `${(100 * rows.length) / n}%`;
+      $("mcProgText").textContent = `Flying run ${rows.length} of ${n}…`;
+      if (rows.length < n) setTimeout(step, 0); else finish();
+    };
+    const finish = () => {
+      mcJob = null;
+      $("mcRunBtn").disabled = false; $("mcProgress").hidden = true;
+      if (!rows.length) { renderMcPanels(); return; }
+      const sum = Sim.summarizeMonteCarlo(rows, base.sensors.enabled);
+      setMc({ source: "browser", seed, base, dispersions, fields: Sim.MC_FIELDS, rows, summary: sum.summary, gates: sum.gates, passed: sum.passed });
+      toast(`${rows.length} runs in ${((performance.now() - t0) / 1000).toFixed(1)} s. ${sum.passed ? "All gates passed." : "Some gates failed."}`);
+    };
+    renderMcPanels();
+    step();
+  });
+  $("mcCancel").addEventListener("click", () => { if (mcJob) mcJob.stop = true; });
+
   // ================================================================ modes
   function setMode(m) {
     mode = m;
@@ -1977,11 +2246,13 @@
     document.body.dataset.mode = m;
     $("modeReplay").setAttribute("aria-pressed", String(m === "replay"));
     $("modePlan").setAttribute("aria-pressed", String(m === "plan"));
+    $("modeMc").setAttribute("aria-pressed", String(m === "mc"));
     if (m === "plan") { playing = false; updatePlayIcon(); setFollow(false); planChanged(true); }
-    requestAnimationFrame(() => { resizeAll(); fitMission(); render(); });
+    requestAnimationFrame(() => { resizeAll(); if (m !== "mc") fitMission(); render(); });
   }
   $("modeReplay").addEventListener("click", () => setMode("replay"));
   $("modePlan").addEventListener("click", () => setMode("plan"));
+  $("modeMc").addEventListener("click", () => setMode("mc"));
 
   // ================================================================ file loading UI
   $("openBtn").addEventListener("click", () => $("fileInput").click());
@@ -1996,6 +2267,7 @@
 
   // ================================================================ render loop
   function render() {
+    if (mode === "mc") { drawMc(); return; }
     if (!mw) return;
     if (mode === "plan") { drawPlan(); return; }
     if (!run) { mctx.clearRect(0, 0, mw, mh); return; }
@@ -2011,7 +2283,7 @@
       if (t >= duration()) { t = duration(); playing = false; updatePlayIcon(); }
     }
     lastTick = now;
-    if (mode === "replay" ? run : !drag) render();
+    if (mode === "replay" ? run : mode === "plan" && !drag) render();
     requestAnimationFrame(tick);
   }
   function sizeCanvas(cv, ctx) {
@@ -2024,11 +2296,12 @@
     const first = mw === 0;
     [mw, mh] = sizeCanvas(map, mctx);
     [pw, ph] = sizeCanvas(prof, pctx);
+    [cw, chh] = sizeCanvas(mcChart, mcctx);
     if (first) fitMission();
     render();
   }
   const ro = new ResizeObserver(resizeAll);
-  ro.observe($("mapWrap")); ro.observe(prof.parentElement);
+  ro.observe($("mapWrap")); ro.observe(prof.parentElement); ro.observe($("mcChartWrap"));
 
   // ================================================================ formatting
   function fmtTime(sec, tenths) {
@@ -2050,6 +2323,7 @@
   let embedded = null;
   try { embedded = JSON.parse($("replay-data").textContent); } catch { embedded = null; }
   initialRuns = normalize(embedded);
+  if (embedded && embedded.montecarlo) { try { setMc(mcFromReport(embedded.montecarlo, "cpp")); } catch { /* ignore a bad report */ } }
   setRuns(initialRuns.slice());
   if (location.hash === "#plan" || !runs.length) setMode("plan");
   resizeAll();
