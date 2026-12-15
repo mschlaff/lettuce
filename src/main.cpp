@@ -4,7 +4,7 @@
 // Usage: lettuce [--mission m.json] [--csv out.csv] [--replay out.json]
 //                [--euler] [--wind EAST NORTH] [--gusts SIGMA] [--seed N]
 //                [--no-sensors] [--direct] [--fault TYPE START DURATION]
-//                [--dump-mission]
+//                [--origin LAT LON] [--dump-mission]
 //
 // TYPE is gpsLoss, linkLoss or engineOut; DURATION 0 means until the end.
 
@@ -29,7 +29,8 @@ void usage(const char* argv0) {
     std::cerr << "usage: " << argv0
               << " [--mission m.json] [--csv out.csv] [--replay out.json]\n"
                  "       [--euler] [--wind EAST NORTH] [--gusts SIGMA] [--seed N]\n"
-                 "       [--no-sensors] [--direct] [--fault TYPE START DURATION] [--dump-mission]\n";
+                 "       [--no-sensors] [--direct] [--fault TYPE START DURATION]\n"
+                 "       [--origin LAT LON] [--dump-mission]\n";
 }
 
 }  // namespace
@@ -39,6 +40,8 @@ int main(int argc, char** argv) {
     bool euler = false, dump = false, windOverride = false, noSensors = false, direct = false;
     double windE = 0.0, windN = 0.0, gusts = -1.0;
     long seed = -1;
+    bool originSet = false;
+    double originLat = 0.0, originLon = 0.0;
     std::vector<Fault> extraFaults;
 
     for (int i = 1; i < argc; ++i) {
@@ -52,6 +55,10 @@ int main(int argc, char** argv) {
             euler = true;
         } else if (std::strcmp(argv[i], "--dump-mission") == 0) {
             dump = true;
+        } else if (std::strcmp(argv[i], "--origin") == 0 && i + 2 < argc) {
+            originLat = std::atof(argv[++i]);
+            originLon = std::atof(argv[++i]);
+            originSet = true;
         } else if (std::strcmp(argv[i], "--no-sensors") == 0) {
             noSensors = true;
         } else if (std::strcmp(argv[i], "--direct") == 0) {
@@ -126,6 +133,7 @@ int main(int argc, char** argv) {
         n << mission.name << ", gusts " << gusts << " m/s";
         mission.name = n.str();
     }
+    if (originSet) mission.origin = {true, originLat, originLon, ""};
     if (seed >= 0) mission.sim.sensors.seed = static_cast<std::uint32_t>(seed);
     for (const Fault& f : extraFaults) {
         mission.sim.faults.push_back(f);

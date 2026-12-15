@@ -9,6 +9,20 @@
 
 namespace lettuce {
 
+namespace {
+constexpr double kEarthRadius = 6378137.0;  // m, WGS84 equatorial radius
+}
+
+Vec3 GeoOrigin::toEnu(double latDeg, double lonDeg, double alt) const {
+    return {deg2rad(lonDeg - lon) * kEarthRadius * std::cos(deg2rad(lat)),
+            deg2rad(latDeg - lat) * kEarthRadius, alt};
+}
+
+void GeoOrigin::toGeo(double east, double north, double& latDeg, double& lonDeg) const {
+    latDeg = lat + rad2deg(north / kEarthRadius);
+    lonDeg = lon + rad2deg(east / (kEarthRadius * std::cos(deg2rad(lat))));
+}
+
 Vec3 MissionSpec::windVector() const {
     // Wind FROM 270 (West) blows toward the East: +x.
     const double toward = deg2rad(windFromDeg) + kPi;
@@ -18,6 +32,8 @@ Vec3 MissionSpec::windVector() const {
 MissionSpec MissionSpec::demo() {
     MissionSpec m;
     m.name = "Survey box";
+    // Rogers Dry Lake (Edwards flight test area): flat, open, and big enough.
+    m.origin = {true, 34.921944, -117.8275, "Rogers Dry Lake, California"};
     m.waypoints = {
         {{0.0, 1500.0, 120.0}, 30.0},
         {{1500.0, 1500.0, 150.0}, 32.0},
@@ -64,8 +80,29 @@ MissionSpec parseMission(const std::string& text) {
     MissionSpec m;
     m.name = root.string("name", "Custom mission");
 
+    if (const JsonValue* o = root.get("origin"); o && o->type != JsonValue::Type::Null) {
+        require(o->isObject(), "\"origin\" must be an object");
+        m.origin.set = true;
+        m.origin.lat = o->number("lat", 0.0);
+        m.origin.lon = o->number("lon", 0.0);
+        m.origin.name = o->string("name", "");
+        require(o->get("lat") && o->get("lon"), "origin needs both lat and lon");
+        require(m.origin.lat >= -85.0 && m.origin.lat <= 85.0, "origin lat must be -85 to 85");
+        require(m.origin.lon >= -180.0 && m.origin.lon <= 180.0, "origin lon must be -180 to 180");
+    }
+    // A point may be given in meters (e, n) or, with an origin, as lat/lon.
+    auto readPoint = [&m](const JsonValue& v, double defAlt) {
+        const double alt = v.number("alt", defAlt);
+        if (v.get("lat") || v.get("lon")) {
+            require(m.origin.set, "points given as lat/lon need an \"origin\"");
+            require(v.get("lat") && v.get("lon"), "a point needs both lat and lon");
+            return m.origin.toEnu(v.number("lat", 0.0), v.number("lon", 0.0), alt);
+        }
+        return Vec3{v.number("e", 0.0), v.number("n", 0.0), alt};
+    };
+
     const JsonValue& start = section(root, "start");
-    m.startPos = {start.number("e", 0.0), start.number("n", 0.0), start.number("alt", 100.0)};
+    m.startPos = readPoint(start, 100.0);
     m.startHeadingDeg = start.number("headingDeg", 0.0);
     m.startSpeed = start.number("speed", 30.0);
 
@@ -159,8 +196,7 @@ MissionSpec parseMission(const std::string& text) {
     require(wps && wps->isArray(), "\"waypoints\" must be an array");
     for (const JsonValue& w : wps->arr) {
         require(w.isObject(), "each waypoint must be an object");
-        m.waypoints.push_back({{w.number("e", 0.0), w.number("n", 0.0), w.number("alt", 100.0)},
-                               w.number("speed", 30.0)});
+        m.waypoints.push_back({readPoint(w, 100.0), w.number("speed", 30.0)});
     }
 
     // Sanity checks: catch values that would make the model meaningless.
@@ -209,8 +245,17 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     }
     o << "{\n"
       << i1 << "\"format\": \"lettuce/mission@1\",\n"
-      << i1 << "\"name\": \"" << name << "\",\n"
-      << i1 << "\"start\": {\"e\": " << m.startPos.x << ", \"n\": " << m.startPos.y
+      << i1 << "\"name\": \"" << name << "\",\n";
+    if (m.origin.set) {
+        std::string place;
+        for (char c : m.origin.name) {
+            if (c == '"' || c == '\\') place += '\\';
+            place += c;
+        }
+        o << i1 << "\"origin\": {\"lat\": " << m.origin.lat << ", \"lon\": " << m.origin.lon
+          << ", \"name\": \"" << place << "\"},\n";
+    }
+    o << i1 << "\"start\": {\"e\": " << m.startPos.x << ", \"n\": " << m.startPos.y
       << ", \"alt\": " << m.startPos.z << ", \"headingDeg\": " << m.startHeadingDeg
       << ", \"speed\": " << m.startSpeed << "},\n"
       << i1 << "\"wind\": {\"speed\": " << m.windSpeed << ", \"fromDeg\": " << m.windFromDeg << "},\n"

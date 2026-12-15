@@ -44,11 +44,25 @@
     }
   }
 
+  // ---------------------------------------------------------------- geo
+
+  // Mirrors lettuce::GeoOrigin: local tangent plane around the origin.
+  const EARTH_RADIUS = 6378137.0;
+  function geoToEnu(origin, lat, lon) {
+    return [deg2rad(lon - origin.lon) * EARTH_RADIUS * Math.cos(deg2rad(origin.lat)),
+            deg2rad(lat - origin.lat) * EARTH_RADIUS];
+  }
+  function enuToGeo(origin, e, n) {
+    return [origin.lat + rad2deg(n / EARTH_RADIUS),
+            origin.lon + rad2deg(e / (EARTH_RADIUS * Math.cos(deg2rad(origin.lat))))];
+  }
+
   // ---------------------------------------------------------------- mission
 
   const DEFAULT_MISSION = Object.freeze({
     format: "lettuce/mission@1",
     name: "Survey box",
+    origin: { lat: 34.921944, lon: -117.8275, name: "Rogers Dry Lake, California" },
     start: { e: 0, n: 0, alt: 100, headingDeg: 0, speed: 30 },
     wind: { speed: 0, fromDeg: 0 },
     aircraft: {
@@ -119,13 +133,30 @@
     };
     const gains = (obj, def) => ({ kp: num(obj, "kp", def.kp), ki: num(obj, "ki", def.ki), kd: num(obj, "kd", def.kd) });
 
-    const m = { format: "lettuce/mission@1", name: str(input, "name", "Custom mission") };
+    const m = { format: "lettuce/mission@1", name: str(input, "name", "Custom mission"), origin: null };
+
+    if (input.origin !== undefined && input.origin !== null) {
+      const o = sec(input, "origin");
+      m.origin = { lat: num(o, "lat", 0), lon: num(o, "lon", 0), name: str(o, "name", "") };
+      req(o.lat != null && o.lon != null, "origin needs both lat and lon");
+      req(m.origin.lat >= -85 && m.origin.lat <= 85, "origin lat must be -85 to 85");
+      req(m.origin.lon >= -180 && m.origin.lon <= 180, "origin lon must be -180 to 180");
+    }
+    // A point may be given in meters (e, n) or, with an origin, as lat/lon.
+    const point = (v, defAlt) => {
+      const alt = num(v, "alt", defAlt);
+      if (v.lat != null || v.lon != null) {
+        req(m.origin, 'points given as lat/lon need an "origin"');
+        req(v.lat != null && v.lon != null, "a point needs both lat and lon");
+        const [e, n] = geoToEnu(m.origin, num(v, "lat", 0), num(v, "lon", 0));
+        return { e, n, alt };
+      }
+      return { e: num(v, "e", 0), n: num(v, "n", 0), alt };
+    };
 
     const start = sec(input, "start");
-    m.start = {
-      e: num(start, "e", 0), n: num(start, "n", 0), alt: num(start, "alt", 100),
-      headingDeg: num(start, "headingDeg", 0), speed: num(start, "speed", 30),
-    };
+    const sp = point(start, 100);
+    m.start = { e: sp.e, n: sp.n, alt: sp.alt, headingDeg: num(start, "headingDeg", 0), speed: num(start, "speed", 30) };
     const wind = sec(input, "wind");
     m.wind = { speed: num(wind, "speed", 0), fromDeg: num(wind, "fromDeg", 0) };
 
@@ -217,7 +248,8 @@
     m.waypoints = [];
     for (const w of input.waypoints) {
       req(w && typeof w === "object" && !Array.isArray(w), "each waypoint must be an object");
-      m.waypoints.push({ e: num(w, "e", 0), n: num(w, "n", 0), alt: num(w, "alt", 100), speed: num(w, "speed", 30) });
+      const wp = point(w, 100);
+      m.waypoints.push({ e: wp.e, n: wp.n, alt: wp.alt, speed: num(w, "speed", 30) });
     }
 
     const p = m.aircraft, g = m.guidance, sc = m.sensors, f = m.failsafe;
@@ -901,7 +933,7 @@
     };
   }
 
-  const api = { simulate, normalizeMission, windVector, wrapPi, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
+  const api = { simulate, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Lettuce = api;
 })(typeof window !== "undefined" ? window : globalThis);

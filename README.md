@@ -4,7 +4,7 @@ A **software-in-the-loop (SIL) simulator for a small fixed-wing UAV**, written i
 
 **[▶ Live demo: plan, fly and replay missions in your browser](https://mschlaff.github.io/lettuce/)**
 
-The flight software never sees the true state. It flies on noisy, biased sensors through a navigation EKF, follows the planned path with cross-track guidance, and handles failures with a failsafe state machine. Physics and flight software run at separate rates, the way real flight code does, and every run is deterministic.
+Missions sit on a real OpenStreetMap map, so waypoints are real places at real distances. The flight software never sees the true state. It flies on noisy, biased sensors through a navigation EKF, follows the planned path with cross-track guidance, and handles failures with a failsafe state machine. Physics and flight software run at separate rates, the way real flight code does, and every run is deterministic.
 
 ![Replay console: GPS lost, dead reckoning home](docs/replay-console.png)
 
@@ -33,6 +33,19 @@ The browser and C++ engines produce identical flights for all of these, to 0.000
 
 New to it? **[Reading the console](#reading-the-console)** walks through every part of the screen.
 
+### Real-world maps
+
+Every mission can have an **origin**: the latitude and longitude of its 0, 0 point. With one, the console draws an [OpenStreetMap](https://www.openstreetmap.org) map underneath, and every distance is a real distance on the ground. The demo missions fly over Rogers Dry Lake, the flat lakebed at the Edwards flight test area in California.
+
+- **Put a mission somewhere:** in Plan mission, search for a place under **Location** and pick a result. The whole mission moves there, keeping its shape. You can also pan the map to a spot and press **Move mission to map center**.
+- **Waypoints by coordinates:** in the add-waypoint box, switch **Enter the position as** to **Latitude and longitude**.
+- **Read coordinates:** hover anywhere on the map to see its latitude and longitude in the bottom-left corner.
+- **Background:** choose **Dark map**, **Street map** or **No map** in the map's top-right corner.
+
+The flight physics still works in meters east and north of the origin. The conversion uses a local flat-earth (tangent plane) approximation, which is accurate to well under a meter across a mission a few kilometers wide.
+
+Tiles come from `tile.openstreetmap.org` under the [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/). Only the tiles you're looking at are loaded, nothing is prefetched, and the map carries the required attribution. Place search uses [Nominatim](https://operations.osmfoundation.org/policies/nominatim/), with one request per search and no search-as-you-type. To use a different tile provider, change `TILE_URL` in `web/viewer.html`. If tiles can't load (offline, or a page that blocks outside images), the console says so and falls back to a plain grid; nothing else changes.
+
 ![Path following vs direct-to-waypoint in a crosswind](docs/path-following.png)
 
 *Same crosswind, same aircraft: path following (green) holds the box, while pointing straight at each waypoint (purple) gets blown off the line.*
@@ -48,6 +61,8 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
 ### Replay mode
 
 ![Replay mode, annotated](docs/guide-replay.png)
+
+*These screenshots were taken with the background map off. On the live demo, the tracks are drawn over an OpenStreetMap map.*
 
 *This flight lost GPS at 1:00. It is now flying home on dead reckoning, with a calm-weather run overlaid in purple for comparison.*
 
@@ -94,21 +109,26 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
     - **Shaded bands:** periods when GPS (red), the link (amber) or the engine (red) was down.
     - **Colored strip along the top:** when a failsafe was in control, in amber for Hold, cyan for Return to launch and red for Glide.
     - **Ticks along the bottom:** waypoints being reached.
+19. **Background map.** Dark map, street map or none. The map appears when the flight has a real-world origin, with the OpenStreetMap credit in the bottom-right corner. Hover over the map to read the latitude and longitude under the cursor.
 
 ### Plan mission mode
 
 ![Plan mission mode, annotated](docs/guide-plan.png)
 
 1. **Presets.** Ready-made missions: shapes (survey box, racetrack, figure eight), weather (gusty crosswind) and failures (GPS dropout, GPS lost for good, lost link, engine failure).
-2. **Waypoints.** Each row sets the altitude and airspeed for the leg flown *toward* that waypoint. ↑ ↓ reorder and ✕ deletes. **Return home** adds a final waypoint at the launch point.
-   - **Add a waypoint by position:** use the box under the list. Enter **East** and **North** (meters from the map origin; the launch point is usually 0, 0), plus altitude and speed, then press **Add** or Enter.
+2. **Location.** Where on Earth the mission flies.
+   - **Search:** type a place and press **Find**, then pick a result; the whole mission moves there.
+   - **Move mission to map center:** pan the map to a spot first, then press this.
+   - **Exact origin:** set the latitude and longitude of the mission's 0, 0 point, or take the mission off the map.
+3. **Waypoints.** Each row sets the altitude and airspeed for the leg flown *toward* that waypoint. ↑ ↓ reorder and ✕ deletes. **Return home** adds a final waypoint at the launch point.
+   - **Add a waypoint by position:** use the box under the list. Enter meters east and north of the origin, or switch to **Latitude and longitude**. Add altitude and speed, then press **Add** or Enter.
    - **Prefilled values:** the box suggests a point 600 m past the last waypoint, along the same direction.
    - **Insert in the middle:** click a waypoint's label (WP2, say) to select it, and the button becomes **Insert after WP2**. Click the label again to deselect, so new waypoints go back to the end.
-3. **Map.** Click to add a waypoint at the end of the route, and drag waypoints or the green launch arrow to move them. The faint dotted circle around each waypoint is the acceptance radius: arriving inside it counts as reaching the waypoint.
-4. **Launch point.** The green arrow is where the flight starts and the direction it faces. Drag it to move it, or open **Launch point** under the waypoint list to set its position, altitude, heading and speed.
-5. **Wind and gusts.** The dial sets the direction the wind blows **from** (like a weather report), and the slider sets its speed. **Gusts** adds random gusts of that typical strength, and **Gust length** sets how long each gust lasts.
-6. **Faults.** Add failures to test the failsafes: pick the type, when it starts, and how long it lasts (0 means for the rest of the flight).
-7. **More settings.** Click any of these to open it. The right side shows the current setting.
+4. **Map.** Click to add a waypoint at the end of the route, and drag waypoints or the green launch arrow to move them. The faint dotted circle around each waypoint is the acceptance radius: arriving inside it counts as reaching the waypoint.
+5. **Launch point.** The green arrow is where the flight starts and the direction it faces. Drag it to move it, or open **Launch point** under the waypoint list to set its position, altitude, heading and speed.
+6. **Wind and gusts.** The dial sets the direction the wind blows **from** (like a weather report), and the slider sets its speed. **Gusts** adds random gusts of that typical strength, and **Gust length** sets how long each gust lasts.
+7. **Faults.** Add failures to test the failsafes: pick the type, when it starts, and how long it lasts (0 means for the rest of the flight).
+8. **More settings.** Click any of these to open it. The right side shows the current setting.
    - **Failsafes:**
      - How long to wait without GPS before circling
      - How long before going home
@@ -121,11 +141,12 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
    - **Autopilot gains:** the PID gains and throttle feed-forward.
    - **Simulation:** integrator, physics and control rates, acceptance radius and time limit.
    - **Mission file:** copy, download or import the mission as JSON.
-8. **Plan check:**
+9. **Plan check:**
    - **Route length** and a **rough flight time**, which ignores wind and turns
    - **Minimum turn radius:** at the start speed and bank limit. Waypoints closer together than this force wide turns.
-9. **Reset everything.** Removes your runs and comparisons and restores the default mission. Click twice to confirm.
-10. **Run simulation.** Flies the mission and switches to Replay. If you flew the same mission before, the previous run is overlaid for comparison.
+10. **Reset everything.** Removes your runs and comparisons and restores the default mission. Click twice to confirm.
+11. **Run simulation.** Flies the mission and switches to Replay. If you flew the same mission before, the previous run is overlaid for comparison.
+12. **Background map.** Dark map, street map or none; hover to read coordinates.
 
 ### Colors
 
@@ -139,6 +160,8 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
 | Purple | The comparison run |
 
 ### Glossary
+
+**Origin.** The real-world latitude and longitude of a mission's 0, 0 point. Positions inside the simulator are meters east and north of it, the way flight software usually works in a local frame.
 
 **Truth vs estimate.** The simulator knows exactly where the aircraft is (the truth). The flight software doesn't: it only has noisy sensors, and has to estimate its position. Everything it decides is based on the estimate.
 
@@ -261,7 +284,7 @@ Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
 ```bash
 cmake -S . -B build
 cmake --build build -j
-./build/lettuce_tests               # 34 tests
+./build/lettuce_tests               # 36 tests
 ./build/lettuce --csv run.csv       # fly the demo mission and log telemetry
 python3 tools/plot_run.py run.csv   # plot it, with the EKF estimate (needs matplotlib)
 ```
@@ -274,6 +297,7 @@ Quick experiments from the command line:
 ./build/lettuce --fault gpsLoss 60 20           # GPS out from 60 s for 20 s
 ./build/lettuce --fault engineOut 100 0         # engine fails at 100 s (0 = for good)
 ./build/lettuce --direct --no-sensors           # old behaviour: point at waypoints, perfect sensors
+./build/lettuce --origin 51.4700 -0.4543        # put the mission somewhere else (lat, lon)
 ./build/lettuce --mission m.json --replay r.json
 ./build/lettuce --dump-mission                  # print the mission as a starting point
 ```
@@ -294,21 +318,22 @@ Mission files use the `lettuce/mission@1` JSON format. Every section is optional
 {
   "format": "lettuce/mission@1",
   "name": "GPS dropout in a crosswind",
+  "origin": {"lat": 34.921944, "lon": -117.8275, "name": "Rogers Dry Lake"},
   "wind": {"speed": 7, "fromDeg": 250},
   "environment": {"gustSigma": 1.5, "gustTau": 3},
   "sensors": {"enabled": true, "seed": 1, "gpsHz": 5, "headingBiasDeg": 3},
   "guidance": {"pathFollowing": true, "loiterRadius": 200},
   "failsafe": {"gpsHoldAfter": 3, "gpsRtlAfter": 30, "linkRtlAfter": 10},
   "faults": [{"type": "gpsLoss", "start": 60, "duration": 20}],
-  "waypoints": [{"e": 0, "n": 1500, "alt": 120, "speed": 30}, {"e": 1500, "n": 1500, "alt": 150}]
+  "waypoints": [{"e": 0, "n": 1500, "alt": 120, "speed": 30}, {"lat": 34.9355, "lon": -117.8111, "alt": 150}]
 }
 ```
 
-Wind is given as a speed and the compass direction it blows from, like a weather report.
+Wind is given as a speed and the compass direction it blows from, like a weather report. With an `origin`, the start point and any waypoint can be given as `lat`/`lon` instead of `e`/`n` meters; the simulator converts them, and writes positions back out in meters alongside the origin.
 
 ### Testing
 
-- **34 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
+- **36 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
   - guidance geometry
   - path following against direct-to-waypoint
   - EKF accuracy and bias learning
@@ -342,12 +367,12 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 | `include/lettuce/pid.hpp`, `src/pid.cpp` | PID with anti-windup and feed-forward |
 | `include/lettuce/sim.hpp`, `src/sim.cpp` | Multi-rate loop, faults, gusts, outcomes, events |
 | `include/lettuce/rng.hpp` | Seeded generator shared bit for bit with JavaScript |
-| `include/lettuce/mission.hpp`, `src/mission.cpp` | Mission files: parse, validate, build a simulation |
+| `include/lettuce/mission.hpp`, `src/mission.cpp` | Mission files: parse, validate, build a simulation; geographic origin and lat/lon conversion |
 | `include/lettuce/replay.hpp`, `src/replay.cpp` | JSON replay recorder |
 | `include/lettuce/json.hpp`, `src/json.cpp` | Small dependency-free JSON parser |
 | `include/lettuce/math.hpp` | `Vec3`, `Quat`, angle wrapping, units |
 | `web/engine.js` | JavaScript port of all of the above |
-| `web/viewer.html` | Browser console: planner and replay (vanilla JS + canvas) |
+| `web/viewer.html` | Browser console: planner and replay (vanilla JS + canvas), OpenStreetMap basemap and place search |
 | `tools/parity.js`, `tools/parity_suite.sh` | C++ vs JavaScript parity checks |
 | `tools/build_viewer.py`, `tools/plot_run.py` | Bundle replays into a page; plot a CSV log |
 
@@ -370,6 +395,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 - [x] Cross-track guidance with turn anticipation
 - [x] Sensor models and a navigation EKF
 - [x] Fault injection, failsafe state machine and gusts
+- [x] Real-world maps: OpenStreetMap basemap, place search, lat/lon waypoints
 - [ ] **Monte Carlo testing:** hundreds of runs with random wind, noise and faults; success rate and worst-case drift as CI gates
 - [ ] **Camera target localization:** project an image pixel to a ground point using the attitude quaternion
 - [ ] **Multi-vehicle coordination:** N aircraft, task allocation, deconfliction, messaging with packet loss

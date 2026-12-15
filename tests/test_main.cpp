@@ -494,6 +494,51 @@ TEST(mission_file_round_trips_faults_and_new_sections) {
     CHECK(!rejects("{\"faults\": [{\"type\": \"linkLoss\", \"start\": 5}], \"waypoints\": [{}]}"));
 }
 
+// ---------- geographic origin ----------
+
+TEST(geo_origin_converts_between_lat_lon_and_meters) {
+    GeoOrigin o{true, 34.921944, -117.8275, "Rogers Dry Lake"};
+    // 0.001 deg of latitude is ~111.3 m everywhere; of longitude, shrinks with cos(lat).
+    const Vec3 north = o.toEnu(34.922944, -117.8275, 100.0);
+    CHECK_NEAR(north.y, 111.32, 0.01);
+    CHECK_NEAR(north.x, 0.0, 1e-9);
+    const Vec3 east = o.toEnu(34.921944, -117.8265, 100.0);
+    CHECK_NEAR(east.x, 111.32 * std::cos(deg2rad(34.921944)), 0.01);
+    double lat = 0.0, lon = 0.0;
+    o.toGeo(1234.5, -678.9, lat, lon);
+    const Vec3 back = o.toEnu(lat, lon, 0.0);
+    CHECK_NEAR(back.x, 1234.5, 1e-6);
+    CHECK_NEAR(back.y, -678.9, 1e-6);
+}
+
+TEST(mission_file_accepts_lat_lon_waypoints_with_an_origin) {
+    const MissionSpec m = parseMission(
+        "{\"origin\": {\"lat\": 34.921944, \"lon\": -117.8275, \"name\": \"Lakebed\"},"
+        " \"start\": {\"lat\": 34.921944, \"lon\": -117.8275, \"alt\": 90},"
+        " \"waypoints\": [{\"lat\": 34.935, \"lon\": -117.8275, \"alt\": 120}, {\"e\": 500, \"n\": 0}]}");
+    CHECK(m.origin.set);
+    CHECK(m.origin.name == "Lakebed");
+    CHECK_NEAR(m.startPos.x, 0.0, 1e-9);
+    CHECK_NEAR(m.startPos.z, 90.0, 1e-9);
+    CHECK_NEAR(m.waypoints[0].pos.y, deg2rad(34.935 - 34.921944) * 6378137.0, 1e-6);
+    CHECK_NEAR(m.waypoints[1].pos.x, 500.0, 1e-9);
+    // The origin survives a round trip; waypoints come back in meters.
+    const MissionSpec back = parseMission(missionToJson(m));
+    CHECK(back.origin.set && back.origin.name == "Lakebed");
+    CHECK_NEAR(back.origin.lon, -117.8275, 1e-9);
+    CHECK_NEAR(back.waypoints[0].pos.y, m.waypoints[0].pos.y, 1e-6);
+
+    auto rejects = [](const std::string& json) {
+        try { parseMission(json); } catch (const std::exception&) { return true; }
+        return false;
+    };
+    CHECK(rejects("{\"waypoints\": [{\"lat\": 34.9, \"lon\": -117.8}]}"));                       // no origin
+    CHECK(rejects("{\"origin\": {\"lat\": 34.9}, \"waypoints\": [{}]}"));                         // no lon
+    CHECK(rejects("{\"origin\": {\"lat\": 95, \"lon\": 0}, \"waypoints\": [{}]}"));               // bad lat
+    CHECK(rejects("{\"origin\": {\"lat\": 34.9, \"lon\": -117.8}, \"waypoints\": [{\"lat\": 34.9}]}"));
+    CHECK(MissionSpec::demo().origin.set);
+}
+
 // ---------- replay ----------
 
 TEST(replay_records_events_and_downsamples) {

@@ -17,8 +17,24 @@
 
 namespace lettuce {
 
+// Where ENU (0, 0) is on Earth. Optional: the flight itself only uses
+// meters, but with an origin, missions sit on a real map and waypoints can
+// be given as latitude/longitude.
+struct GeoOrigin {
+    bool set = false;
+    double lat = 0.0;   // degrees
+    double lon = 0.0;   // degrees
+    std::string name;   // optional place name, for display
+
+    // Local tangent-plane (equirectangular) conversion around the origin.
+    // Accurate to well under a meter over a few kilometers.
+    Vec3 toEnu(double latDeg, double lonDeg, double alt) const;
+    void toGeo(double east, double north, double& latDeg, double& lonDeg) const;
+};
+
 struct MissionSpec {
     std::string name = "Survey box";
+    GeoOrigin origin;
 
     // Start state (ENU meters, compass heading in degrees, m/s).
     Vec3 startPos{0.0, 0.0, 100.0};

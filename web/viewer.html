@@ -190,7 +190,20 @@
   .map canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
   body[data-mode="plan"] .map canvas { cursor: crosshair; }
   .map-tools { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-  .map-hint { position: absolute; right: 14px; bottom: 12px; font-size: 13px; color: var(--dim); pointer-events: none; }
+  .map-hint { position: absolute; right: 14px; bottom: 26px; font-size: 13px; color: var(--dim); pointer-events: none; }
+  .attrib { position: absolute; right: 0; bottom: 0; padding: 2px 8px; font-size: 12px; color: var(--dim); background: rgba(15,26,19,.75); border-top-left-radius: 4px; }
+  .attrib a { color: var(--text); }
+  .coords { position: absolute; left: 14px; bottom: 40px; font: 500 13px var(--cond); color: var(--text); background: rgba(15,26,19,.75); padding: 2px 6px; border-radius: 3px; pointer-events: none; }
+  .tile-note { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); max-width: min(520px, 70%); padding: 6px 10px; font-size: 13px; color: var(--text); background: rgba(15,26,19,.9); border: 1px solid var(--rule); border-radius: 4px; text-align: center; }
+  .map-tools select { font-family: var(--cond); font-size: 15px; color: var(--text); padding: 6px 8px; }
+  .place { display: flex; gap: 6px; }
+  .place input { flex: 1; font-size: 15px; color: var(--text); background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px; padding: 5px 8px; }
+  .place-results { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+  .place-results button { width: 100%; text-align: left; background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px; padding: 6px 8px; cursor: pointer; font-size: 13px; color: var(--text); }
+  .place-results button:hover { border-color: var(--friendly); }
+  .place-results .msg { font-size: 13px; color: var(--dim); }
+  .origin-line { margin: 8px 0 0; font-size: 13px; color: var(--dim); }
+  .origin-line b { color: var(--text); font-weight: 500; }
 
   /* telemetry */
   .readout { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; }
@@ -321,18 +334,47 @@
         </div>
       </div>
       <div class="section">
+        <h2>Location</h2>
+        <div id="placed">
+          <form class="place" id="placeForm">
+            <input type="search" id="placeQ" placeholder="Search for a place" aria-label="Search for a place" autocomplete="off">
+            <button class="btn small" type="submit" id="placeBtn">Find</button>
+          </form>
+          <ul class="place-results" id="placeResults"></ul>
+          <p class="origin-line" id="originLine"></p>
+          <div class="row-btns">
+            <button class="btn small" type="button" id="moveHereBtn" title="Pan the map to a spot first">Move mission to map center</button>
+          </div>
+          <details><summary>Exact origin</summary>
+            <p class="hint">The mission's 0, 0 point. Every waypoint keeps its distance from it, so changing it moves the whole mission.</p>
+            <div class="fields">
+              <label>Latitude (°) <input type="number" id="orLat" step="0.0001"></label>
+              <label>Longitude (°) <input type="number" id="orLon" step="0.0001"></label>
+            </div>
+            <div class="row-btns"><button class="btn small" type="button" id="unplaceBtn">Take off the map</button></div>
+          </details>
+        </div>
+        <div id="unplaced" hidden>
+          <p class="hint">This mission isn't placed on a real map yet. Its positions are meters from an arbitrary 0, 0.</p>
+          <div class="row-btns"><button class="btn small" type="button" id="placeBtnDefault">Place it on a map</button></div>
+        </div>
+      </div>
+      <div class="section">
         <h2>Waypoints <span id="wpCount" class="hint" style="margin:0"></span></h2>
         <p class="hint">Click the map to add one, or enter a position below. Click a WP label to select it (click again to deselect).</p>
         <ol class="edit-wps" id="editWps"></ol>
         <div class="add-wp" id="addWp">
           <div class="fields">
-            <label>East (m) <input type="number" id="nwE" step="50"></label>
-            <label>North (m) <input type="number" id="nwN" step="50"></label>
+            <label class="wide">Enter the position as
+              <select id="nwMode"><option value="m">Meters east and north of the origin</option><option value="geo">Latitude and longitude</option></select>
+            </label>
+            <label><span id="nwELabel">East (m)</span> <input type="number" id="nwE" step="50"></label>
+            <label><span id="nwNLabel">North (m)</span> <input type="number" id="nwN" step="50"></label>
             <label>Altitude (m) <input type="number" id="nwAlt" step="5"></label>
             <label>Speed (m/s) <input type="number" id="nwSpd" step="0.5"></label>
           </div>
           <button class="btn add-btn" type="button" id="addWpBtn">Add waypoint</button>
-          <p class="hint" id="addWpHint">East and north are meters from the map origin. Prefilled with a point beyond the last waypoint.</p>
+          <p class="hint" id="addWpHint">Prefilled with a point 600 m past the last waypoint.</p>
         </div>
         <div class="row-btns">
           <button class="btn small" type="button" id="reverseBtn">Reverse order</button>
@@ -351,9 +393,17 @@
   <!-- MAP -->
   <main class="map" id="mapWrap">
     <canvas id="map" aria-label="Mission map. Drag to pan, scroll or pinch to zoom."></canvas>
+    <div class="coords" id="coords" hidden></div>
+    <div class="tile-note" id="tileNote" hidden>Map tiles couldn't load here, so the background is a plain grid. Positions and distances are unaffected.</div>
+    <div class="attrib" id="attrib" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div>
     <div class="map-hint replay-only">Drag to pan, scroll to zoom, double-click to fit</div>
     <div class="map-hint plan-only">Click to add a waypoint, drag to move, scroll to zoom</div>
     <div class="map-tools">
+      <select id="mapStyle" aria-label="Background map">
+        <option value="dark">Dark map</option>
+        <option value="street">Street map</option>
+        <option value="none">No map</option>
+      </select>
       <button class="btn replay-only" id="followBtn" type="button" aria-pressed="false">Follow</button>
       <button class="btn" id="fitBtn" type="button">Fit mission</button>
     </div>
@@ -872,6 +922,86 @@
   const toScreen = (e, n) => [mw / 2 + (e - view.cx) * view.scale, mh / 2 - (n - view.cy) * view.scale];
   const toWorld = (x, y) => [view.cx + (x - mw / 2) / view.scale, view.cy - (y - mh / 2) / view.scale];
 
+  // ---- OpenStreetMap basemap
+  // Tiles follow the OSM tile usage policy: loaded only for the visible
+  // area, never prefetched, attributed on the map. Change TILE_URL to use
+  // another tile provider.
+  const TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+  const DARK_FILTER = "invert(1) hue-rotate(180deg) saturate(0.35) brightness(0.85) contrast(0.95)";
+  let mapStyle = "dark";
+  try { mapStyle = localStorage.getItem("lettuce.mapStyle") || "dark"; } catch { /* storage unavailable */ }
+  const tiles = new Map();
+  let tilesLoaded = 0, tilesFailed = 0;
+  const currentOrigin = () => (mode === "plan" ? plan.origin : run && run.mission && run.mission.origin) || null;
+
+  function tile(z, x, y) {
+    const key = `${z}/${x}/${y}`;
+    let t = tiles.get(key);
+    if (t) { tiles.delete(key); tiles.set(key, t); return t; }  // keep recently used tiles last
+    t = { img: new Image(), ready: false, dark: null };
+    t.img.onload = () => { t.ready = true; tilesLoaded++; updateTileNote(); render(); };
+    t.img.onerror = () => { tilesFailed++; updateTileNote(); };
+    t.img.src = TILE_URL.replace("{z}", z).replace("{x}", x).replace("{y}", y);
+    tiles.set(key, t);
+    if (tiles.size > 300) tiles.delete(tiles.keys().next().value);
+    return t;
+  }
+  // Dark style: each tile is filtered once into its own canvas, so frames stay cheap.
+  function tileSource(t) {
+    if (mapStyle !== "dark") return t.img;
+    if (!t.dark) {
+      const c = document.createElement("canvas");
+      c.width = t.img.naturalWidth || 256; c.height = t.img.naturalHeight || 256;
+      const cx = c.getContext("2d");
+      if ("filter" in cx) cx.filter = DARK_FILTER;
+      cx.drawImage(t.img, 0, 0);
+      t.dark = c;
+    }
+    return t.dark;
+  }
+  function updateTileNote() {
+    $("tileNote").hidden = !(tilesFailed > 0 && tilesLoaded === 0 && mapStyle !== "none" && currentOrigin());
+  }
+  const lon2x = (lon, n) => ((lon + 180) / 360) * n;
+  const lat2y = (lat, n) => { const r = (lat * Math.PI) / 180; return ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n; };
+  const x2lon = (x, n) => (x / n) * 360 - 180;
+  const y2lat = (y, n) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n))) * 180) / Math.PI;
+
+  // Draws the visible tiles under the mission. Returns true if a map is shown.
+  function drawBasemap(ctx) {
+    const origin = currentOrigin();
+    $("attrib").hidden = !(origin && mapStyle !== "none");
+    if (!origin || mapStyle === "none") return false;
+    const dpr = window.devicePixelRatio || 1;
+    const metersPerPx = 1 / (view.scale * dpr);
+    const z = Math.max(2, Math.min(19, Math.round(Math.log2((156543.03392 * Math.cos((origin.lat * Math.PI) / 180)) / metersPerPx))));
+    const n = 2 ** z;
+    const geo = [[0, 0], [mw, 0], [0, mh], [mw, mh]].map(([x, y]) => { const [e, nn] = toWorld(x, y); return Sim.enuToGeo(origin, e, nn); });
+    const lats = geo.map((g) => g[0]), lons = geo.map((g) => g[1]);
+    const x0 = Math.floor(lon2x(Math.min(...lons), n)), x1 = Math.floor(lon2x(Math.max(...lons), n));
+    const y0 = Math.max(0, Math.floor(lat2y(Math.max(...lats), n))), y1 = Math.min(n - 1, Math.floor(lat2y(Math.min(...lats), n)));
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 120) return false;
+    const corner = (tx, ty, tn) => { const [e, nn] = Sim.geoToEnu(origin, y2lat(ty, tn), x2lon(tx, tn)); return toScreen(e, nn); };
+    for (let ty = y0; ty <= y1; ty++) {
+      for (let tx = x0; tx <= x1; tx++) {
+        const wx = ((tx % n) + n) % n;
+        const [sx0, sy0] = corner(tx, ty, n), [sx1, sy1] = corner(tx + 1, ty + 1, n);
+        const t = tile(z, wx, ty);
+        if (t.ready) { ctx.drawImage(tileSource(t), sx0, sy0, sx1 - sx0 + 0.6, sy1 - sy0 + 0.6); continue; }
+        // While it loads, stretch the matching quarter of an already-loaded parent tile.
+        const parent = tiles.get(`${z - 1}/${wx >> 1}/${ty >> 1}`);
+        if (parent && parent.ready) {
+          const src = tileSource(parent), half = (src.width || 256) / 2;
+          ctx.drawImage(src, (wx & 1) * half, (ty & 1) * half, half, half, sx0, sy0, sx1 - sx0 + 0.6, sy1 - sy0 + 0.6);
+        }
+      }
+    }
+    // Tint so the tracks and labels stay readable on top of the map.
+    ctx.fillStyle = mapStyle === "dark" ? "rgba(15,26,19,.30)" : "rgba(15,26,19,.18)";
+    ctx.fillRect(0, 0, mw, mh);
+    return true;
+  }
+
   function fitPoints(points) {
     let minE = Infinity, maxE = -Infinity, minN = Infinity, maxN = -Infinity;
     for (const [e, n] of points) { minE = Math.min(minE, e); maxE = Math.max(maxE, e); minN = Math.min(minN, n); maxN = Math.max(maxN, n); }
@@ -908,15 +1038,17 @@
   function drawBase(ctx, home) {
     ctx.clearRect(0, 0, mw, mh);
     ctx.fillStyle = C.ground; ctx.fillRect(0, 0, mw, mh);
+    const withMap = drawBasemap(ctx);
     const step = niceStep(view.scale);
     const [e0, n1] = toWorld(0, 0), [e1, n0] = toWorld(mw, mh);
-    ctx.lineWidth = 1; ctx.strokeStyle = C.ruleSoft; ctx.beginPath();
+    ctx.lineWidth = 1; ctx.strokeStyle = withMap ? "rgba(211,227,213,.10)" : C.ruleSoft; ctx.beginPath();
     for (let e = Math.ceil(e0 / step) * step; e <= e1; e += step) { const [x] = toScreen(e, 0); ctx.moveTo(Math.round(x) + .5, 0); ctx.lineTo(Math.round(x) + .5, mh); }
     for (let n = Math.ceil(n0 / step) * step; n <= n1; n += step) { const [, y] = toScreen(0, n); ctx.moveTo(0, Math.round(y) + .5); ctx.lineTo(mw, Math.round(y) + .5); }
     ctx.stroke();
     const [hx, hy] = toScreen(home.e, home.n);
     const ringStep = niceStep(view.scale / 2.2);
-    ctx.font = FONT(500, 12); ctx.fillStyle = C.dim;
+    ctx.font = FONT(500, 12); ctx.fillStyle = withMap ? C.text : C.dim;
+    if (withMap) ctx.strokeStyle = "rgba(211,227,213,.18)";
     for (let r = ringStep, k = 0; k < 8; r += ringStep, k++) {
       const rp = r * view.scale;
       if (rp > Math.hypot(mw, mh) * 1.5) break;
@@ -1146,7 +1278,17 @@
       pinchDist = Math.hypot(a[0] - b[0], a[1] - b[1]);
     }
   });
+  const fmtLatLon = (lat, lon) => `${Math.abs(lat).toFixed(5)}° ${lat >= 0 ? "N" : "S"}, ${Math.abs(lon).toFixed(5)}° ${lon >= 0 ? "E" : "W"}`;
+  function showCoords(x, y) {
+    const o = currentOrigin(), el = $("coords");
+    if (!o) { el.hidden = true; return; }
+    const [e, n] = toWorld(x, y), [lat, lon] = Sim.enuToGeo(o, e, n);
+    el.textContent = fmtLatLon(lat, lon);
+    el.hidden = false;
+  }
+  map.addEventListener("pointerleave", () => { $("coords").hidden = true; });
   map.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "mouse") showCoords(e.offsetX, e.offsetY);
     if (!pointers.has(e.pointerId)) {
       if (mode === "plan") map.style.cursor = hitTest(e.offsetX, e.offsetY) ? "move" : "";
       return;
@@ -1197,6 +1339,13 @@
   }
   function setFollow(on) { follow = on; $("followBtn").setAttribute("aria-pressed", String(on)); }
   $("followBtn").addEventListener("click", () => { setFollow(!follow); render(); });
+  $("mapStyle").value = mapStyle;
+  $("mapStyle").addEventListener("change", (e) => {
+    mapStyle = e.target.value;
+    try { localStorage.setItem("lettuce.mapStyle", mapStyle); } catch { /* storage unavailable */ }
+    for (const t of tiles.values()) t.dark = null;
+    updateTileNote(); render();
+  });
   $("fitBtn").addEventListener("click", () => { setFollow(false); fitMission(); render(); });
 
   // ================================================================ timeline profile
@@ -1412,6 +1561,7 @@
     drawDial();
     renderPlanList();
     renderFaults();
+    updateLocationPanel();
   }
 
   // Inputs write straight into the plan (one delegated listener).
@@ -1422,6 +1572,13 @@
     const ok = isFinite(v);
     if (id === "pName") plan.name = el.value;
     else if (id === "ap_ff") plan.autopilot.throttleFeedForward = el.checked;
+    else if ((id === "orLat" || id === "orLon") && ok && plan.origin) {
+      if (id === "orLat" && Math.abs(v) <= 85) plan.origin.lat = v;
+      if (id === "orLon" && Math.abs(v) <= 180) plan.origin.lon = v;
+      plan.origin.name = "";
+      updateLocationPanel();
+    }
+    else if (id.startsWith("nw") || id === "placeQ") return;
     else if (id === "sn_enabled") plan.sensors.enabled = el.checked;
     else if (id === "gd_pathFollowing") plan.guidance.pathFollowing = el.checked;
     else if (id.startsWith("env_") && ok) plan.environment[id.slice(4)] = v;
@@ -1518,6 +1675,78 @@
     renderPlanList(); planChanged(true);
   }
 
+  // ---- Location: where the mission's 0, 0 is on Earth.
+  function updateLocationPanel() {
+    const o = plan.origin;
+    $("placed").hidden = !o;
+    $("unplaced").hidden = !!o;
+    const geoOpt = $("nwMode").querySelector('option[value="geo"]');
+    geoOpt.disabled = !o;
+    if (!o && $("nwMode").value === "geo") { $("nwMode").value = "m"; refreshAddForm(true); }
+    if (!o) return;
+    const start = Sim.enuToGeo(o, plan.start.e, plan.start.n);
+    $("originLine").innerHTML = `${o.name ? `<b>${esc(o.name)}</b><br>` : ""}Launch point ${fmtLatLon(start[0], start[1])}`;
+    if (document.activeElement !== $("orLat")) $("orLat").value = +o.lat.toFixed(6);
+    if (document.activeElement !== $("orLon")) $("orLon").value = +o.lon.toFixed(6);
+  }
+  // Moves the whole mission so its launch point sits at a lat/lon, keeping
+  // what's on screen in place.
+  function relocate(lat, lon, name) {
+    const old = plan.origin;
+    const keep = old ? Sim.enuToGeo(old, view.cx, view.cy) : null;
+    // Origin such that the launch point (start.e, start.n) lands on lat/lon.
+    const tmp = { lat, lon };
+    const [oLat, oLon] = Sim.enuToGeo(tmp, -plan.start.e, -plan.start.n);
+    plan.origin = { lat: +oLat.toFixed(6), lon: +oLon.toFixed(6), name: name || "" };
+    if (keep) { const [e, n] = Sim.geoToEnu(plan.origin, keep[0], keep[1]); view.cx = e; view.cy = n; }
+    updateLocationPanel(); planChanged(false);
+  }
+  const placeCache = new Map();
+  $("placeForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = $("placeQ").value.trim();
+    const out = $("placeResults");
+    if (!q) return;
+    $("placeBtn").disabled = true;
+    out.innerHTML = `<li class="msg">Searching…</li>`;
+    try {
+      let results = placeCache.get(q);
+      if (!results) {
+        // Nominatim (OpenStreetMap's geocoder): one request per search, never as-you-type.
+        const res = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=${encodeURIComponent(q)}`);
+        if (!res.ok) throw new Error(String(res.status));
+        results = await res.json();
+        placeCache.set(q, results);
+      }
+      out.innerHTML = results.length
+        ? results.map((r, i) => `<li><button type="button" data-i="${i}">${esc(r.display_name)}</button></li>`).join("")
+        : `<li class="msg">No places found for "${esc(q)}".</li>`;
+      out.onclick = (ev) => {
+        const b = ev.target.closest("button[data-i]");
+        if (!b) return;
+        const r = results[+b.dataset.i];
+        relocate(+r.lat, +r.lon, r.display_name.split(",").slice(0, 2).join(",").trim());
+        out.innerHTML = "";
+        fitMission(); render();
+      };
+    } catch {
+      out.innerHTML = `<li class="msg">Place search isn't available here. Enter an exact origin instead.</li>`;
+    } finally {
+      $("placeBtn").disabled = false;
+    }
+  });
+  $("moveHereBtn").addEventListener("click", () => {
+    if (!plan.origin) return;
+    const [lat, lon] = Sim.enuToGeo(plan.origin, view.cx, view.cy);
+    relocate(lat, lon, "");
+    view.cx = plan.start.e; view.cy = plan.start.n; render();
+  });
+  $("unplaceBtn").addEventListener("click", () => { plan.origin = null; updateLocationPanel(); planChanged(false); });
+  $("placeBtnDefault").addEventListener("click", () => {
+    plan.origin = Sim.clone(Sim.DEFAULT_MISSION.origin);
+    updateLocationPanel(); fitMission(); planChanged(false);
+  });
+
   // ---- "Add waypoint" form: inserts after the selected waypoint, or at the end.
   const round10 = (v) => Math.round(v / 10) * 10;
   function suggestWaypoint() {
@@ -1537,7 +1766,15 @@
     const form = $("addWp");
     if (!force && form.contains(document.activeElement)) return;  // don't overwrite what's being typed
     const w = suggestWaypoint();
-    $("nwE").value = w.e; $("nwN").value = w.n; $("nwAlt").value = w.alt; $("nwSpd").value = w.speed;
+    const geo = $("nwMode").value === "geo" && plan.origin;
+    $("nwELabel").textContent = geo ? "Latitude (°)" : "East (m)";
+    $("nwNLabel").textContent = geo ? "Longitude (°)" : "North (m)";
+    $("nwE").step = geo ? "0.0001" : "50"; $("nwN").step = geo ? "0.0001" : "50";
+    if (geo) {
+      const [lat, lon] = Sim.enuToGeo(plan.origin, w.e, w.n);
+      $("nwE").value = +lat.toFixed(6); $("nwN").value = +lon.toFixed(6);
+    } else { $("nwE").value = w.e; $("nwN").value = w.n; }
+    $("nwAlt").value = w.alt; $("nwSpd").value = w.speed;
     updateAddLabel();
   }
   function updateAddLabel() {
@@ -1547,7 +1784,11 @@
   $("addWpBtn").addEventListener("click", () => {
     const vals = ["nwE", "nwN", "nwAlt", "nwSpd"].map((id) => parseFloat($(id).value));
     if (!vals.every(isFinite)) { $("planErr").textContent = "Enter a number in each of east, north, altitude and speed."; return; }
-    const [e, n, alt, speed] = vals;
+    let [e, n, alt, speed] = vals;
+    if ($("nwMode").value === "geo" && plan.origin) {
+      if (Math.abs(e) > 85 || Math.abs(n) > 180) { $("planErr").textContent = "Latitude must be -85 to 85 and longitude -180 to 180."; return; }
+      [e, n] = Sim.geoToEnu(plan.origin, e, n).map((v) => Math.round(v * 10) / 10);
+    }
     const at = selWp >= 0 ? selWp + 1 : plan.waypoints.length;
     plan.waypoints.splice(at, 0, { e, n, alt, speed });
     selWp = at;
@@ -1556,6 +1797,7 @@
     renderPlanList(); planChanged(true);
     refreshAddForm(true);
   });
+  $("nwMode").addEventListener("change", () => refreshAddForm(true));
   $("addWp").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("addWpBtn").click(); } });
   $("reverseBtn").addEventListener("click", () => { plan.waypoints.reverse(); selWp = -1; renderPlanList(); planChanged(true); });
   $("closeLoopBtn").addEventListener("click", () => addWaypoint(plan.start.e, plan.start.n));
@@ -1618,6 +1860,7 @@
       ["Faults", plan.faults.length ? `${plan.faults.length} scheduled` : "None"],
     ].map(([l, v]) => `<div class="stat"><small>${l}</small><b>${esc(v)}</b></div>`).join("");
     updateSectionSummaries();
+    if (plan.origin && document.activeElement !== $("placeQ")) updateLocationPanel();
     if (full) renderPlanList();
     render();
   }
@@ -1729,6 +1972,8 @@
   // ================================================================ modes
   function setMode(m) {
     mode = m;
+    $("coords").hidden = true;
+    setTimeout(updateTileNote, 0);
     document.body.dataset.mode = m;
     $("modeReplay").setAttribute("aria-pressed", String(m === "replay"));
     $("modePlan").setAttribute("aria-pressed", String(m === "plan"));
