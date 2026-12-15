@@ -98,7 +98,62 @@ MissionSpec parseMission(const std::string& text) {
     m.sim.physicsDt = 1.0 / physicsHz;
     m.sim.controlDivider = static_cast<int>(sim.number("controlDivider", 2.0));
     m.sim.maxTime = sim.number("maxTime", 600.0);
-    m.acceptanceRadius = sim.number("acceptanceRadius", 60.0);
+    GuidanceConfig& g = m.guidance;
+    g.acceptanceRadius = sim.number("acceptanceRadius", 60.0);
+
+    const JsonValue& gd = section(root, "guidance");
+    g.pathFollowing = gd.boolean("pathFollowing", true);
+    g.pathGain = gd.number("pathGain", g.pathGain);
+    const double approachDeg = gd.number("approachDeg", 60.0);
+    g.approachRad = deg2rad(approachDeg);
+    g.loiterRadius = gd.number("loiterRadius", g.loiterRadius);
+
+    const JsonValue& sn = section(root, "sensors");
+    SensorConfig& sc = m.sim.sensors;
+    sc.enabled = sn.boolean("enabled", true);
+    const double seed = sn.number("seed", 1.0);
+    require(seed >= 0.0 && seed <= 4294967295.0 && std::floor(seed) == seed,
+            "seed must be a whole number 0-4294967295");
+    sc.seed = static_cast<std::uint32_t>(seed);
+    sc.gpsHz = sn.number("gpsHz", sc.gpsHz);
+    sc.gpsPosSigma = sn.number("gpsPosSigma", sc.gpsPosSigma);
+    sc.gpsAltSigma = sn.number("gpsAltSigma", sc.gpsAltSigma);
+    sc.gpsVelSigma = sn.number("gpsVelSigma", sc.gpsVelSigma);
+    sc.headingSigmaDeg = sn.number("headingSigmaDeg", sc.headingSigmaDeg);
+    sc.headingBiasDeg = sn.number("headingBiasDeg", sc.headingBiasDeg);
+    sc.airspeedSigma = sn.number("airspeedSigma", sc.airspeedSigma);
+    sc.baroSigma = sn.number("baroSigma", sc.baroSigma);
+    sc.baroBias = sn.number("baroBias", sc.baroBias);
+    sc.attitudeSigmaDeg = sn.number("attitudeSigmaDeg", sc.attitudeSigmaDeg);
+
+    const JsonValue& en = section(root, "environment");
+    m.sim.environment.gustSigma = en.number("gustSigma", 0.0);
+    m.sim.environment.gustTau = en.number("gustTau", 3.0);
+
+    const JsonValue& fs = section(root, "failsafe");
+    FailsafeConfig& f = m.failsafe;
+    f.gpsHoldAfter = fs.number("gpsHoldAfter", f.gpsHoldAfter);
+    f.gpsRtlAfter = fs.number("gpsRtlAfter", f.gpsRtlAfter);
+    f.linkRtlAfter = fs.number("linkRtlAfter", f.linkRtlAfter);
+    f.rtlAltitude = fs.number("rtlAltitude", f.rtlAltitude);
+    f.glideSpeed = fs.number("glideSpeed", f.glideSpeed);
+
+    if (const JsonValue* faults = root.get("faults")) {
+        require(faults->isArray(), "\"faults\" must be an array");
+        for (const JsonValue& v : faults->arr) {
+            require(v.isObject(), "each fault must be an object");
+            const std::string type = v.string("type", "");
+            Fault fault;
+            if (type == "gpsLoss") fault.type = Fault::Type::GpsLoss;
+            else if (type == "linkLoss") fault.type = Fault::Type::LinkLoss;
+            else if (type == "engineOut") fault.type = Fault::Type::EngineOut;
+            else require(false, "fault type must be \"gpsLoss\", \"linkLoss\" or \"engineOut\"");
+            fault.start = v.number("start", 0.0);
+            fault.duration = v.number("duration", 0.0);
+            require(fault.start >= 0.0 && fault.duration >= 0.0, "fault start and duration can't be negative");
+            m.sim.faults.push_back(fault);
+        }
+    }
 
     const JsonValue* wps = root.get("waypoints");
     require(wps && wps->isArray(), "\"waypoints\" must be an array");
@@ -119,7 +174,23 @@ MissionSpec parseMission(const std::string& text) {
     require(p.maxGammaRad > 0.0 && p.maxGammaRad < deg2rad(45.0), "maxGammaDeg must be 0-45");
     require(m.startSpeed >= p.minAirspeed, "start speed is below minAirspeed");
     require(m.windSpeed >= 0.0 && m.windSpeed < m.startSpeed, "wind must be slower than the aircraft");
-    require(m.acceptanceRadius > 0.0, "acceptanceRadius must be positive");
+    require(g.acceptanceRadius > 0.0, "acceptanceRadius must be positive");
+    require(g.pathGain > 0.0 && g.pathGain <= 1.0, "pathGain must be 0-1");
+    require(approachDeg >= 10.0 && approachDeg <= 90.0, "approachDeg must be 10-90");
+    require(g.loiterRadius >= 50.0 && g.loiterRadius <= 5000.0, "loiterRadius must be 50-5000 m");
+    require(sc.gpsHz >= 0.5 && sc.gpsHz <= 50.0, "gpsHz must be 0.5-50");
+    require(sc.gpsPosSigma >= 0.0 && sc.gpsAltSigma >= 0.0 && sc.gpsVelSigma >= 0.0 &&
+                sc.headingSigmaDeg >= 0.0 && sc.airspeedSigma >= 0.0 && sc.baroSigma >= 0.0 &&
+                sc.attitudeSigmaDeg >= 0.0,
+            "sensor noise values can't be negative");
+    require(std::abs(sc.headingBiasDeg) <= 30.0, "headingBiasDeg must be -30 to 30");
+    require(m.sim.environment.gustSigma >= 0.0 && m.sim.environment.gustSigma <= 10.0,
+            "gustSigma must be 0-10 m/s");
+    require(m.sim.environment.gustTau > 0.0, "gustTau must be positive");
+    require(f.gpsHoldAfter > 0.0 && f.linkRtlAfter > 0.0, "failsafe times must be positive");
+    require(f.gpsRtlAfter > f.gpsHoldAfter, "gpsRtlAfter must be longer than gpsHoldAfter");
+    require(f.rtlAltitude >= 20.0 && f.rtlAltitude <= 3000.0, "rtlAltitude must be 20-3000 m");
+    require(f.glideSpeed >= p.minAirspeed, "glideSpeed is below minAirspeed");
     return m;
 }
 
@@ -158,8 +229,32 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     o << ", \"throttleFeedForward\": " << (m.autopilot.throttleFeedForward ? "true" : "false") << "},\n"
       << i1 << "\"sim\": {\"integrator\": \"" << (m.sim.integrator == Integrator::RK4 ? "RK4" : "Euler")
       << "\", \"physicsHz\": " << 1.0 / m.sim.physicsDt << ", \"controlDivider\": " << m.sim.controlDivider
-      << ", \"maxTime\": " << m.sim.maxTime << ", \"acceptanceRadius\": " << m.acceptanceRadius << "},\n"
-      << i1 << "\"waypoints\": [\n";
+      << ", \"maxTime\": " << m.sim.maxTime << ", \"acceptanceRadius\": " << m.guidance.acceptanceRadius << "},\n";
+    const GuidanceConfig& g = m.guidance;
+    o << i1 << "\"guidance\": {\"pathFollowing\": " << (g.pathFollowing ? "true" : "false")
+      << ", \"pathGain\": " << g.pathGain << ", \"approachDeg\": " << rad2deg(g.approachRad)
+      << ", \"loiterRadius\": " << g.loiterRadius << "},\n";
+    const SensorConfig& sc = m.sim.sensors;
+    o << i1 << "\"sensors\": {\"enabled\": " << (sc.enabled ? "true" : "false")
+      << ", \"seed\": " << sc.seed << ", \"gpsHz\": " << sc.gpsHz
+      << ", \"gpsPosSigma\": " << sc.gpsPosSigma << ", \"gpsAltSigma\": " << sc.gpsAltSigma
+      << ", \"gpsVelSigma\": " << sc.gpsVelSigma << ", \"headingSigmaDeg\": " << sc.headingSigmaDeg
+      << ", \"headingBiasDeg\": " << sc.headingBiasDeg << ", \"airspeedSigma\": " << sc.airspeedSigma
+      << ", \"baroSigma\": " << sc.baroSigma << ", \"baroBias\": " << sc.baroBias
+      << ", \"attitudeSigmaDeg\": " << sc.attitudeSigmaDeg << "},\n";
+    o << i1 << "\"environment\": {\"gustSigma\": " << m.sim.environment.gustSigma
+      << ", \"gustTau\": " << m.sim.environment.gustTau << "},\n";
+    const FailsafeConfig& f = m.failsafe;
+    o << i1 << "\"failsafe\": {\"gpsHoldAfter\": " << f.gpsHoldAfter << ", \"gpsRtlAfter\": " << f.gpsRtlAfter
+      << ", \"linkRtlAfter\": " << f.linkRtlAfter << ", \"rtlAltitude\": " << f.rtlAltitude
+      << ", \"glideSpeed\": " << f.glideSpeed << "},\n";
+    o << i1 << "\"faults\": [";
+    for (std::size_t i = 0; i < m.sim.faults.size(); ++i) {
+        const Fault& ft = m.sim.faults[i];
+        o << (i ? ", " : "") << "{\"type\": \"" << faultTypeName(ft.type) << "\", \"start\": " << ft.start
+          << ", \"duration\": " << ft.duration << "}";
+    }
+    o << "],\n" << i1 << "\"waypoints\": [\n";
     for (std::size_t i = 0; i < m.waypoints.size(); ++i) {
         const Waypoint& w = m.waypoints[i];
         o << i2 << "{\"e\": " << w.pos.x << ", \"n\": " << w.pos.y << ", \"alt\": " << w.pos.z
@@ -186,7 +281,9 @@ Simulation buildSimulation(const MissionSpec& m) {
     g.airspeed.outMin = 0.0;
     g.airspeed.outMax = 1.0;
 
-    return Simulation(aircraft, Autopilot{g}, Navigator{m.waypoints, m.acceptanceRadius}, m.sim);
+    GuidanceConfig guidance = m.guidance;
+    guidance.maxBankRad = m.aircraft.maxBankRad;
+    return Simulation(aircraft, Autopilot{g}, Navigator{m.waypoints, guidance, m.failsafe}, m.sim);
 }
 
 }  // namespace lettuce

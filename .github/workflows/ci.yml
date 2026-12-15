@@ -25,14 +25,7 @@ jobs:
         run: |
           ./build/lettuce --replay calm.json
           ./build/lettuce --wind 6 -3 --replay wind.json
-          python3 tools/build_viewer.py viewer.html calm.json wind.json
+          ./build/lettuce --fault gpsLoss 60 0 --replay gps.json || [ $? -eq 2 ]
+          python3 tools/build_viewer.py viewer.html calm.json wind.json gps.json
       - name: Check the browser engine matches the C++ engine
-        run: |
-          ./build/lettuce --dump-mission > m_calm.json
-          ./build/lettuce --wind 6 -3 --dump-mission > m_wind.json
-          ./build/lettuce --wind -4 7 --euler --dump-mission > m_euler.json
-          sed 's/"throttleFeedForward": true/"throttleFeedForward": false/' m_calm.json > m_noff.json
-          for m in calm wind euler noff; do
-            ./build/lettuce --mission m_$m.json --replay r_$m.json
-            node tools/parity.js m_$m.json r_$m.json
-          done
+        run: tools/parity_suite.sh ./build/lettuce

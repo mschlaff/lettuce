@@ -1,9 +1,11 @@
 // JavaScript port of the Lettuce flight engine, used by the browser mission
-// planner. It mirrors the C++ code operation for operation (model, RK4/Euler,
-// PID, autopilot, navigator, simulation loop and replay recorder), and
-// tools/parity.js checks in CI that both produce the same flight for the
-// same mission file. The C++ simulator remains the source of truth: change
-// it first, then mirror the change here.
+// planner. It mirrors the C++ code operation for operation: model, RK4/Euler,
+// PID, autopilot, sensors, EKF, guidance, failsafe state machine, faults,
+// gusts, simulation loop and replay recorder. tools/parity.js checks in CI
+// that both produce the same flight for the same mission file. The C++
+// simulator remains the source of truth: change it first, then mirror the
+// change here, keeping the order of floating-point operations and random
+// draws identical.
 //
 // Works in the browser (window.Lettuce) and in Node (module.exports).
 
@@ -21,6 +23,25 @@
     a = (a + PI) % (2.0 * PI);
     if (a < 0.0) a += 2.0 * PI;
     return a - PI;
+  }
+
+  // ---------------------------------------------------------------- random
+
+  // mulberry32, bit for bit the same as lettuce::Rng.
+  class Rng {
+    constructor(seed) { this.s = seed | 0; }
+    nextU32() {
+      this.s = (this.s + 0x6D2B79F5) | 0;
+      let t = Math.imul(this.s ^ (this.s >>> 15), 1 | this.s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (t ^ (t >>> 14)) >>> 0;
+    }
+    uniform() { return (this.nextU32() + 0.5) / 4294967296.0; }
+    gaussian() {
+      const u1 = this.uniform();
+      const u2 = this.uniform();
+      return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * PI * u2);
+    }
   }
 
   // ---------------------------------------------------------------- mission
@@ -41,6 +62,15 @@
       throttleFeedForward: true,
     },
     sim: { integrator: "RK4", physicsHz: 100, controlDivider: 2, maxTime: 600, acceptanceRadius: 60 },
+    guidance: { pathFollowing: true, pathGain: 0.015, approachDeg: 60, loiterRadius: 200 },
+    sensors: {
+      enabled: true, seed: 1, gpsHz: 5, gpsPosSigma: 1.5, gpsAltSigma: 3, gpsVelSigma: 0.15,
+      headingSigmaDeg: 1, headingBiasDeg: 3, airspeedSigma: 0.4, baroSigma: 0.5, baroBias: 4,
+      attitudeSigmaDeg: 0.3,
+    },
+    environment: { gustSigma: 0, gustTau: 3 },
+    failsafe: { gpsHoldAfter: 3, gpsRtlAfter: 30, linkRtlAfter: 10, rtlAltitude: 120, glideSpeed: 20 },
+    faults: [],
     waypoints: [
       { e: 0, n: 1500, alt: 120, speed: 30 },
       { e: 1500, n: 1500, alt: 150, speed: 32 },
@@ -49,18 +79,22 @@
     ],
   });
 
+  const FAULT_TYPES = ["gpsLoss", "linkLoss", "engineOut"];
+
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
   // Fills defaults and validates with the same rules and messages as the
   // C++ parseMission. Throws Error on invalid input.
   function normalizeMission(input) {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("mission must be a JSON object");
-    const fmt = input.format === undefined ? "lettuce/mission@1" : input.format;
-    if (typeof fmt !== "string" || !(fmt.startsWith("lettuce/mission@") || fmt.startsWith("uav-sil-sim/mission@"))) throw new Error("not a Lettuce mission file");
+    const fmt = input.format === undefined || input.format === null ? "lettuce/mission@1" : input.format;
+    if (typeof fmt !== "string") throw new Error('"format" must be a string');
+    if (!(fmt.startsWith("lettuce/mission@") || fmt.startsWith("uav-sil-sim/mission@"))) throw new Error("not a Lettuce mission file");
 
     const d = DEFAULT_MISSION;
-    const sec = (key) => {
-      const v = input[key];
+    const req = (ok, msg) => { if (!ok) throw new Error(msg); };
+    const sec = (obj, key) => {
+      const v = obj[key];
       if (v === undefined || v === null) return {};
       if (typeof v !== "object" || Array.isArray(v)) throw new Error(`"${key}" must be an object`);
       return v;
@@ -77,58 +111,116 @@
       if (typeof v !== "boolean") throw new Error(`"${key}" must be true or false`);
       return v;
     };
-    const gains = (obj, def) => ({ kp: num(obj, "kp", def.kp), ki: num(obj, "ki", def.ki), kd: num(obj, "kd", def.kd) });
-
-    const start = sec("start"), wind = sec("wind"), ac = sec("aircraft"), ap = sec("autopilot"), sim = sec("sim");
-    const subsec = (obj, key) => {
+    const str = (obj, key, def) => {
       const v = obj[key];
-      if (v === undefined || v === null) return {};
-      if (typeof v !== "object" || Array.isArray(v)) throw new Error(`"${key}" must be an object`);
+      if (v === undefined || v === null) return def;
+      if (typeof v !== "string") throw new Error(`"${key}" must be a string`);
       return v;
     };
+    const gains = (obj, def) => ({ kp: num(obj, "kp", def.kp), ki: num(obj, "ki", def.ki), kd: num(obj, "kd", def.kd) });
 
-    const m = {
-      format: "lettuce/mission@1",
-      name: typeof input.name === "string" ? input.name : "Custom mission",
-      start: {
-        e: num(start, "e", 0), n: num(start, "n", 0), alt: num(start, "alt", 100),
-        headingDeg: num(start, "headingDeg", 0), speed: num(start, "speed", 30),
-      },
-      wind: { speed: num(wind, "speed", 0), fromDeg: num(wind, "fromDeg", 0) },
-      aircraft: {
-        massKg: num(ac, "massKg", d.aircraft.massKg),
-        maxThrustN: num(ac, "maxThrustN", d.aircraft.maxThrustN),
-        dragCoeff: num(ac, "dragCoeff", d.aircraft.dragCoeff),
-        tauBank: num(ac, "tauBank", d.aircraft.tauBank),
-        tauGamma: num(ac, "tauGamma", d.aircraft.tauGamma),
-        maxBankDeg: num(ac, "maxBankDeg", d.aircraft.maxBankDeg),
-        maxGammaDeg: num(ac, "maxGammaDeg", d.aircraft.maxGammaDeg),
-        minAirspeed: num(ac, "minAirspeed", d.aircraft.minAirspeed),
-      },
-      autopilot: {
-        heading: gains(subsec(ap, "heading"), d.autopilot.heading),
-        altitude: gains(subsec(ap, "altitude"), d.autopilot.altitude),
-        airspeed: gains(subsec(ap, "airspeed"), d.autopilot.airspeed),
-        throttleFeedForward: bool(ap, "throttleFeedForward", true),
-      },
-      sim: {
-        integrator: sim.integrator === undefined ? "RK4" : sim.integrator,
-        physicsHz: num(sim, "physicsHz", 100),
-        controlDivider: Math.trunc(num(sim, "controlDivider", 2)),
-        maxTime: num(sim, "maxTime", 600),
-        acceptanceRadius: num(sim, "acceptanceRadius", 60),
-      },
-      waypoints: [],
+    const m = { format: "lettuce/mission@1", name: str(input, "name", "Custom mission") };
+
+    const start = sec(input, "start");
+    m.start = {
+      e: num(start, "e", 0), n: num(start, "n", 0), alt: num(start, "alt", 100),
+      headingDeg: num(start, "headingDeg", 0), speed: num(start, "speed", 30),
+    };
+    const wind = sec(input, "wind");
+    m.wind = { speed: num(wind, "speed", 0), fromDeg: num(wind, "fromDeg", 0) };
+
+    const ac = sec(input, "aircraft");
+    m.aircraft = {
+      massKg: num(ac, "massKg", d.aircraft.massKg),
+      maxThrustN: num(ac, "maxThrustN", d.aircraft.maxThrustN),
+      dragCoeff: num(ac, "dragCoeff", d.aircraft.dragCoeff),
+      tauBank: num(ac, "tauBank", d.aircraft.tauBank),
+      tauGamma: num(ac, "tauGamma", d.aircraft.tauGamma),
+      maxBankDeg: num(ac, "maxBankDeg", d.aircraft.maxBankDeg),
+      maxGammaDeg: num(ac, "maxGammaDeg", d.aircraft.maxGammaDeg),
+      minAirspeed: num(ac, "minAirspeed", d.aircraft.minAirspeed),
     };
 
-    if (m.sim.integrator !== "RK4" && m.sim.integrator !== "Euler") throw new Error('"integrator" must be "RK4" or "Euler"');
-    if (!Array.isArray(input.waypoints)) throw new Error('"waypoints" must be an array');
+    const ap = sec(input, "autopilot");
+    m.autopilot = {
+      heading: gains(sec(ap, "heading"), d.autopilot.heading),
+      altitude: gains(sec(ap, "altitude"), d.autopilot.altitude),
+      airspeed: gains(sec(ap, "airspeed"), d.autopilot.airspeed),
+      throttleFeedForward: bool(ap, "throttleFeedForward", true),
+    };
+
+    const sim = sec(input, "sim");
+    const integrator = str(sim, "integrator", "RK4");
+    req(integrator === "RK4" || integrator === "Euler", '"integrator" must be "RK4" or "Euler"');
+    m.sim = {
+      integrator,
+      physicsHz: num(sim, "physicsHz", 100),
+      controlDivider: Math.trunc(num(sim, "controlDivider", 2)),
+      maxTime: num(sim, "maxTime", 600),
+      acceptanceRadius: num(sim, "acceptanceRadius", 60),
+    };
+
+    const gd = sec(input, "guidance");
+    m.guidance = {
+      pathFollowing: bool(gd, "pathFollowing", true),
+      pathGain: num(gd, "pathGain", d.guidance.pathGain),
+      approachDeg: num(gd, "approachDeg", 60),
+      loiterRadius: num(gd, "loiterRadius", d.guidance.loiterRadius),
+    };
+
+    const sn = sec(input, "sensors");
+    const ds = d.sensors;
+    const enabled = bool(sn, "enabled", true);
+    const seed = num(sn, "seed", 1);
+    req(seed >= 0 && seed <= 4294967295 && Math.floor(seed) === seed, "seed must be a whole number 0-4294967295");
+    m.sensors = {
+      enabled, seed,
+      gpsHz: num(sn, "gpsHz", ds.gpsHz),
+      gpsPosSigma: num(sn, "gpsPosSigma", ds.gpsPosSigma),
+      gpsAltSigma: num(sn, "gpsAltSigma", ds.gpsAltSigma),
+      gpsVelSigma: num(sn, "gpsVelSigma", ds.gpsVelSigma),
+      headingSigmaDeg: num(sn, "headingSigmaDeg", ds.headingSigmaDeg),
+      headingBiasDeg: num(sn, "headingBiasDeg", ds.headingBiasDeg),
+      airspeedSigma: num(sn, "airspeedSigma", ds.airspeedSigma),
+      baroSigma: num(sn, "baroSigma", ds.baroSigma),
+      baroBias: num(sn, "baroBias", ds.baroBias),
+      attitudeSigmaDeg: num(sn, "attitudeSigmaDeg", ds.attitudeSigmaDeg),
+    };
+
+    const en = sec(input, "environment");
+    m.environment = { gustSigma: num(en, "gustSigma", 0), gustTau: num(en, "gustTau", 3) };
+
+    const fs = sec(input, "failsafe");
+    const df = d.failsafe;
+    m.failsafe = {
+      gpsHoldAfter: num(fs, "gpsHoldAfter", df.gpsHoldAfter),
+      gpsRtlAfter: num(fs, "gpsRtlAfter", df.gpsRtlAfter),
+      linkRtlAfter: num(fs, "linkRtlAfter", df.linkRtlAfter),
+      rtlAltitude: num(fs, "rtlAltitude", df.rtlAltitude),
+      glideSpeed: num(fs, "glideSpeed", df.glideSpeed),
+    };
+
+    m.faults = [];
+    if (input.faults !== undefined && input.faults !== null) {
+      req(Array.isArray(input.faults), '"faults" must be an array');
+      for (const f of input.faults) {
+        req(f && typeof f === "object" && !Array.isArray(f), "each fault must be an object");
+        const type = str(f, "type", "");
+        req(FAULT_TYPES.includes(type), 'fault type must be "gpsLoss", "linkLoss" or "engineOut"');
+        const fault = { type, start: num(f, "start", 0), duration: num(f, "duration", 0) };
+        req(fault.start >= 0 && fault.duration >= 0, "fault start and duration can't be negative");
+        m.faults.push(fault);
+      }
+    }
+
+    req(Array.isArray(input.waypoints), '"waypoints" must be an array');
+    m.waypoints = [];
     for (const w of input.waypoints) {
-      if (!w || typeof w !== "object" || Array.isArray(w)) throw new Error("each waypoint must be an object");
+      req(w && typeof w === "object" && !Array.isArray(w), "each waypoint must be an object");
       m.waypoints.push({ e: num(w, "e", 0), n: num(w, "n", 0), alt: num(w, "alt", 100), speed: num(w, "speed", 30) });
     }
 
-    const p = m.aircraft, req = (ok, msg) => { if (!ok) throw new Error(msg); };
+    const p = m.aircraft, g = m.guidance, sc = m.sensors, f = m.failsafe;
     req(m.waypoints.length > 0, "mission needs at least one waypoint");
     req(m.sim.physicsHz >= 10 && m.sim.physicsHz <= 1000, "physicsHz must be between 10 and 1000");
     req(m.sim.controlDivider >= 1 && m.sim.controlDivider <= 50, "controlDivider must be 1-50");
@@ -140,6 +232,19 @@
     req(m.start.speed >= p.minAirspeed, "start speed is below minAirspeed");
     req(m.wind.speed >= 0 && m.wind.speed < m.start.speed, "wind must be slower than the aircraft");
     req(m.sim.acceptanceRadius > 0, "acceptanceRadius must be positive");
+    req(g.pathGain > 0 && g.pathGain <= 1, "pathGain must be 0-1");
+    req(g.approachDeg >= 10 && g.approachDeg <= 90, "approachDeg must be 10-90");
+    req(g.loiterRadius >= 50 && g.loiterRadius <= 5000, "loiterRadius must be 50-5000 m");
+    req(sc.gpsHz >= 0.5 && sc.gpsHz <= 50, "gpsHz must be 0.5-50");
+    req(sc.gpsPosSigma >= 0 && sc.gpsAltSigma >= 0 && sc.gpsVelSigma >= 0 && sc.headingSigmaDeg >= 0 &&
+        sc.airspeedSigma >= 0 && sc.baroSigma >= 0 && sc.attitudeSigmaDeg >= 0, "sensor noise values can't be negative");
+    req(Math.abs(sc.headingBiasDeg) <= 30, "headingBiasDeg must be -30 to 30");
+    req(m.environment.gustSigma >= 0 && m.environment.gustSigma <= 10, "gustSigma must be 0-10 m/s");
+    req(m.environment.gustTau > 0, "gustTau must be positive");
+    req(f.gpsHoldAfter > 0 && f.linkRtlAfter > 0, "failsafe times must be positive");
+    req(f.gpsRtlAfter > f.gpsHoldAfter, "gpsRtlAfter must be longer than gpsHoldAfter");
+    req(f.rtlAltitude >= 20 && f.rtlAltitude <= 3000, "rtlAltitude must be 20-3000 m");
+    req(f.glideSpeed >= p.minAirspeed, "glideSpeed is below minAirspeed");
     return m;
   }
 
@@ -171,19 +276,19 @@
 
   // ---------------------------------------------------------------- model
 
-  // State: { x, y, z, airspeed, heading, bank, gamma } (radians)
-  function derivative(P, wind, s, u) {
+  // State: { x, y, z, airspeed, heading, bank, gamma } (radians). wind: [e, n, u].
+  function derivative(P, wind, engineFailed, s, u) {
     const v = Math.max(s.airspeed, P.minAirspeed);
     const throttle = clamp(u.throttle, 0.0, 1.0);
     const bankCmd = clamp(u.bankCmd, -P.maxBankRad, P.maxBankRad);
     const gammaCmd = clamp(u.gammaCmd, -P.maxGammaRad, P.maxGammaRad);
-    const thrust = throttle * P.maxThrustN;
+    const thrust = engineFailed ? 0.0 : throttle * P.maxThrustN;
     const drag = P.dragCoeff * v * v;
     const horiz = v * Math.cos(s.gamma);
     return {
       vx: horiz * Math.sin(s.heading) + wind[0],
       vy: horiz * Math.cos(s.heading) + wind[1],
-      vz: v * Math.sin(s.gamma) + 0.0,
+      vz: v * Math.sin(s.gamma) + wind[2],
       airspeedDot: (thrust - drag) / P.massKg - GRAVITY * Math.sin(s.gamma),
       headingDot: (GRAVITY * Math.tan(s.bank)) / v,
       bankDot: (bankCmd - s.bank) / P.tauBank,
@@ -201,15 +306,15 @@
     };
   }
 
-  function step(P, wind, s, u, dt, rk4) {
+  function step(P, wind, engineFailed, s, u, dt, rk4) {
     let n;
     if (!rk4) {
-      n = addScaled(s, derivative(P, wind, s, u), dt);
+      n = addScaled(s, derivative(P, wind, engineFailed, s, u), dt);
     } else {
-      const k1 = derivative(P, wind, s, u);
-      const k2 = derivative(P, wind, addScaled(s, k1, dt / 2.0), u);
-      const k3 = derivative(P, wind, addScaled(s, k2, dt / 2.0), u);
-      const k4 = derivative(P, wind, addScaled(s, k3, dt), u);
+      const k1 = derivative(P, wind, engineFailed, s, u);
+      const k2 = derivative(P, wind, engineFailed, addScaled(s, k1, dt / 2.0), u);
+      const k3 = derivative(P, wind, engineFailed, addScaled(s, k2, dt / 2.0), u);
+      const k4 = derivative(P, wind, engineFailed, addScaled(s, k3, dt), u);
       const v = (a, b, c, d) => (((a + b * 2.0) + c * 2.0) + d) / 6.0;   // Vec3 ops, as in C++
       const sc = (a, b, c, d) => (a + 2.0 * b + 2.0 * c + d) / 6.0;
       n = addScaled(s, {
@@ -223,6 +328,354 @@
     n.heading = wrapPi(n.heading);
     n.airspeed = Math.max(n.airspeed, P.minAirspeed);
     return n;
+  }
+
+  // NavState.fromTruth
+  function navFromTruth(s, wind) {
+    const horiz = s.airspeed * Math.cos(s.gamma);
+    return {
+      x: s.x, y: s.y, z: s.z,
+      velE: horiz * Math.sin(s.heading) + wind[0], velN: horiz * Math.cos(s.heading) + wind[1],
+      heading: s.heading, airspeed: s.airspeed, gamma: s.gamma, bank: s.bank,
+      windE: wind[0], windN: wind[1], sigE: 0.0, sigN: 0.0, corrEN: 0.0,
+    };
+  }
+
+  // ---------------------------------------------------------------- sensors
+
+  class SensorSuite {
+    constructor(c, controlHz) {
+      this.c = c;
+      this.rng = new Rng(c.seed);
+      this.gpsEvery = Math.max(1, Math.round(controlHz / c.gpsHz));
+      this.baroEvery = Math.max(1, Math.round(controlHz / 10.0));
+    }
+    sample(k, s, wind, gpsAvailable) {
+      const c = this.c, rng = this.rng;
+      const attSigma = deg2rad(c.attitudeSigmaDeg);
+      const r = { hasBaro: false, baroAlt: 0.0, hasGps: false, gpsE: 0.0, gpsN: 0.0, gpsH: 0.0, gpsVelE: 0.0, gpsVelN: 0.0 };
+      r.heading = wrapPi(s.heading + deg2rad(c.headingBiasDeg) + deg2rad(c.headingSigmaDeg) * rng.gaussian());
+      r.airspeed = s.airspeed + c.airspeedSigma * rng.gaussian();
+      r.bank = s.bank + attSigma * rng.gaussian();
+      r.gamma = s.gamma + attSigma * rng.gaussian();
+      if (k % this.baroEvery === 0) {
+        r.hasBaro = true;
+        r.baroAlt = s.z + c.baroBias + c.baroSigma * rng.gaussian();
+      }
+      if (k % this.gpsEvery === 0) {
+        const ne = rng.gaussian();
+        const nn = rng.gaussian();
+        const nh = rng.gaussian();
+        const nve = rng.gaussian();
+        const nvn = rng.gaussian();
+        if (gpsAvailable) {
+          r.hasGps = true;
+          r.gpsE = s.x + c.gpsPosSigma * ne;
+          r.gpsN = s.y + c.gpsPosSigma * nn;
+          r.gpsH = s.z + c.gpsAltSigma * nh;
+          const horiz = s.airspeed * Math.cos(s.gamma);
+          r.gpsVelE = horiz * Math.sin(s.heading) + wind[0] + c.gpsVelSigma * nve;
+          r.gpsVelN = horiz * Math.cos(s.heading) + wind[1] + c.gpsVelSigma * nvn;
+        }
+      }
+      return r;
+    }
+  }
+
+  // ---------------------------------------------------------------- EKF
+
+  // Mirrors lettuce::NavEkf. x = [e, n, h, windE, windN, headingBias, baroBias].
+  const N = 7, iE = 0, iN = 1, iH = 2, iWE = 3, iWN = 4, iBH = 5, iBB = 6;
+  const Q_POS = 0.02, Q_WIND = 0.04, Q_HEADING_BIAS = 1e-7, Q_BARO_BIAS = 0.01;
+
+  class NavEkf {
+    constructor(s, start) {
+      this.rGpsPos = s.gpsPosSigma * s.gpsPosSigma;
+      this.rGpsAlt = s.gpsAltSigma * s.gpsAltSigma;
+      this.rVel = s.gpsVelSigma * s.gpsVelSigma;
+      this.rBaro = s.baroSigma * s.baroSigma;
+      this.headingSigma = deg2rad(s.headingSigmaDeg);
+      this.airspeedSigma = s.airspeedSigma;
+      this.attitudeSigma = deg2rad(s.attitudeSigmaDeg);
+      this.x = new Array(N).fill(0.0);
+      this.P = Array.from({ length: N }, () => new Array(N).fill(0.0));
+      this.prev = null;
+      this.x[iE] = start[0]; this.x[iN] = start[1]; this.x[iH] = start[2];
+      const P = this.P;
+      P[iE][iE] = 9.0; P[iN][iN] = 9.0; P[iH][iH] = 9.0;
+      P[iWE][iWE] = 25.0; P[iWN][iWN] = 25.0;
+      P[iBH][iBH] = deg2rad(5.0) * deg2rad(5.0);
+      P[iBB][iBB] = 25.0;
+    }
+
+    predict(va, psiMeasured, gamma, dt) {
+      const x = this.x, P = this.P;
+      const psi = psiMeasured - x[iBH];
+      const c = va * Math.cos(gamma);
+      const sinPsi = Math.sin(psi);
+      const cosPsi = Math.cos(psi);
+      x[iE] += (c * sinPsi + x[iWE]) * dt;
+      x[iN] += (c * cosPsi + x[iWN]) * dt;
+      x[iH] += va * Math.sin(gamma) * dt;
+
+      const F = Array.from({ length: N }, () => new Array(N).fill(0.0));
+      for (let i = 0; i < N; ++i) F[i][i] = 1.0;
+      F[iE][iWE] = dt;
+      F[iE][iBH] = -c * cosPsi * dt;
+      F[iN][iWN] = dt;
+      F[iN][iBH] = c * sinPsi * dt;
+
+      const FP = Array.from({ length: N }, () => new Array(N).fill(0.0));
+      for (let i = 0; i < N; ++i) {
+        for (let j = 0; j < N; ++j) {
+          let sum = 0.0;
+          for (let k = 0; k < N; ++k) sum += F[i][k] * P[k][j];
+          FP[i][j] = sum;
+        }
+      }
+      for (let i = 0; i < N; ++i) {
+        for (let j = 0; j < N; ++j) {
+          let sum = 0.0;
+          for (let k = 0; k < N; ++k) sum += FP[i][k] * F[j][k];
+          P[i][j] = sum;
+        }
+      }
+
+      const inputVar = (this.airspeedSigma * this.airspeedSigma +
+                        va * va * this.headingSigma * this.headingSigma) * dt * dt;
+      const altVar = va * va * this.attitudeSigma * this.attitudeSigma * dt * dt;
+      P[iE][iE] += Q_POS * dt + inputVar;
+      P[iN][iN] += Q_POS * dt + inputVar;
+      P[iH][iH] += Q_POS * dt + altVar;
+      P[iWE][iWE] += Q_WIND * dt;
+      P[iWN][iWN] += Q_WIND * dt;
+      P[iBH][iBH] += Q_HEADING_BIAS * dt;
+      P[iBB][iBB] += Q_BARO_BIAS * dt;
+    }
+
+    fuse(h, innovation, r) {
+      const x = this.x, P = this.P;
+      const pht = new Array(N);
+      for (let i = 0; i < N; ++i) {
+        let sum = 0.0;
+        for (let j = 0; j < N; ++j) sum += P[i][j] * h[j];
+        pht[i] = sum;
+      }
+      let s = r;
+      for (let i = 0; i < N; ++i) s += h[i] * pht[i];
+      for (let i = 0; i < N; ++i) x[i] += pht[i] / s * innovation;
+      for (let i = 0; i < N; ++i) {
+        for (let j = 0; j < N; ++j) P[i][j] -= pht[i] / s * pht[j];
+      }
+      for (let i = 0; i < N; ++i) {
+        for (let j = i + 1; j < N; ++j) {
+          const avg = 0.5 * (P[i][j] + P[j][i]);
+          P[i][j] = avg;
+          P[j][i] = avg;
+        }
+      }
+    }
+
+    update(r, dt) {
+      const x = this.x, P = this.P;
+      if (this.prev) this.predict(this.prev.airspeed, this.prev.heading, this.prev.gamma, dt);
+      this.prev = r;
+
+      if (r.hasBaro) {
+        const h = new Array(N).fill(0.0);
+        h[iH] = 1.0;
+        h[iBB] = 1.0;
+        this.fuse(h, r.baroAlt - (x[iH] + x[iBB]), this.rBaro);
+      }
+      if (r.hasGps) {
+        const h = new Array(N).fill(0.0);
+        h[iE] = 1.0;
+        this.fuse(h, r.gpsE - x[iE], this.rGpsPos);
+        h[iE] = 0.0;
+        h[iN] = 1.0;
+        this.fuse(h, r.gpsN - x[iN], this.rGpsPos);
+        h[iN] = 0.0;
+        h[iH] = 1.0;
+        this.fuse(h, r.gpsH - x[iH], this.rGpsAlt);
+
+        const rVel = this.rVel + this.airspeedSigma * this.airspeedSigma +
+                     r.airspeed * r.airspeed * this.headingSigma * this.headingSigma;
+        const c = r.airspeed * Math.cos(r.gamma);
+        const hv = new Array(N).fill(0.0);
+        let psi = r.heading - x[iBH];
+        hv[iWE] = 1.0;
+        hv[iBH] = -c * Math.cos(psi);
+        this.fuse(hv, r.gpsVelE - (c * Math.sin(psi) + x[iWE]), rVel);
+        psi = r.heading - x[iBH];
+        hv[iWE] = 0.0;
+        hv[iWN] = 1.0;
+        hv[iBH] = c * Math.sin(psi);
+        this.fuse(hv, r.gpsVelN - (c * Math.cos(psi) + x[iWN]), rVel);
+      }
+
+      const psi = wrapPi(r.heading - x[iBH]);
+      const c = r.airspeed * Math.cos(r.gamma);
+      const sigE = Math.sqrt(P[iE][iE]), sigN = Math.sqrt(P[iN][iN]);
+      return {
+        x: x[iE], y: x[iN], z: x[iH],
+        velE: c * Math.sin(psi) + x[iWE], velN: c * Math.cos(psi) + x[iWN],
+        heading: psi, airspeed: r.airspeed, gamma: r.gamma, bank: r.bank,
+        windE: x[iWE], windN: x[iWN], sigE, sigN, corrEN: P[iE][iN] / (sigE * sigN),
+      };
+    }
+  }
+
+  // ---------------------------------------------------------------- guidance
+
+  const ORBIT_GAIN = 3.0;
+
+  function crossTrack(a, b, p) {
+    const chi = Math.atan2(b.x - a.x, b.y - a.y);
+    return (p.x - a.x) * Math.cos(chi) - (p.y - a.y) * Math.sin(chi);
+  }
+
+  function distanceToRoute(home, wps, p) {
+    let best = Math.hypot(p.x - home.x, p.y - home.y);
+    let a = home;
+    for (const w of wps) {
+      const b = w;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const len2 = dx * dx + dy * dy;
+      let u = len2 > 0.0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2 : 0.0;
+      u = clamp(u, 0.0, 1.0);
+      best = Math.min(best, Math.hypot(p.x - (a.x + u * dx), p.y - (a.y + u * dy)));
+      a = b;
+    }
+    return best;
+  }
+
+  function followLine(a, b, p, gain, approach) {
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 1.0) return Math.atan2(b.x - p.x, b.y - p.y);
+    const chiLine = Math.atan2(b.x - a.x, b.y - a.y);
+    const ey = crossTrack(a, b, p);
+    return wrapPi(chiLine - approach * (2.0 / PI) * Math.atan(gain * ey));
+  }
+
+  function followOrbit(center, radius, p) {
+    const d = Math.hypot(p.x - center.x, p.y - center.y);
+    const phi = Math.atan2(p.x - center.x, p.y - center.y);
+    return wrapPi(phi + PI / 2.0 + Math.atan(ORBIT_GAIN * (d - radius) / radius));
+  }
+
+  // Mirrors lettuce::Navigator (guidance + mission state machine).
+  const MODE = { Mission: 0, Hold: 1, ReturnToLaunch: 2, Glide: 3 };
+  const MODE_NAMES = ["Mission", "Hold", "RTL", "Glide"];
+
+  class Navigator {
+    constructor(wps, g, f) {
+      this.wps = wps; this.g = g; this.f = f;
+      this.home = { x: 0, y: 0, z: 0 }; this.legStart = this.home;
+      this.holdCenter = { x: 0, y: 0, z: 0 }; this.rtlStart = { x: 0, y: 0, z: 0 };
+      this.index = 0; this.mode = MODE.Mission; this.outcome = "running";
+      this.last = { heading: 0.0, altitude: 100.0, airspeed: 30.0, useCourse: false, glide: false };
+    }
+    setHome(h) { this.home = h; this.legStart = h; }
+    setMode(m, t, kind, text, events) { this.mode = m; events.push({ t, kind, text }); }
+
+    passedWaypoint(p, groundSpeed) {
+      const a = this.legStart, b = this.wps[this.index];
+      const inLen = Math.hypot(b.x - a.x, b.y - a.y);
+      if (inLen < 1.0) return false;
+      const qE = (b.x - a.x) / inLen;
+      const qN = (b.y - a.y) / inLen;
+      let lead = 0.0;
+      if (this.index + 1 < this.wps.length) {
+        const c = this.wps[this.index + 1];
+        const outLen = Math.hypot(c.x - b.x, c.y - b.y);
+        if (outLen >= 1.0) {
+          const turn = Math.abs(wrapPi(Math.atan2(c.x - b.x, c.y - b.y) - Math.atan2(qE, qN)));
+          const radius = groundSpeed * groundSpeed / (GRAVITY * Math.tan(0.8 * this.g.maxBankRad));
+          lead = Math.min(radius * Math.tan(Math.min(turn, deg2rad(120.0)) / 2.0), 0.5 * inLen);
+        }
+      }
+      return (p.x - (b.x - lead * qE)) * qE + (p.y - (b.y - lead * qN)) * qN >= 0.0;
+    }
+
+    update(nav, h, t, events) {
+      const p = nav, g = this.g, f = this.f, wps = this.wps;
+
+      if (!h.engineOk && this.mode !== MODE.Glide) {
+        this.setMode(MODE.Glide, t, "failsafe", "Engine failure: gliding toward home", events);
+      } else if (this.mode === MODE.Mission || this.mode === MODE.Hold) {
+        if (h.linkAge >= f.linkRtlAfter) {
+          this.rtlStart = { x: p.x, y: p.y, z: p.z };
+          this.setMode(MODE.ReturnToLaunch, t, "failsafe", "Lost link: returning to launch", events);
+        } else if (h.gpsAge >= f.gpsRtlAfter) {
+          this.rtlStart = { x: p.x, y: p.y, z: p.z };
+          this.setMode(MODE.ReturnToLaunch, t, "failsafe", "No GPS for too long: returning to launch on dead reckoning", events);
+        } else if (this.mode === MODE.Mission && h.gpsAge >= f.gpsHoldAfter) {
+          const chi = Math.atan2(nav.velE, nav.velN);
+          this.holdCenter = { x: p.x + g.loiterRadius * Math.cos(chi), y: p.y - g.loiterRadius * Math.sin(chi), z: p.z };
+          this.setMode(MODE.Hold, t, "failsafe", "GPS lost: holding position", events);
+        } else if (this.mode === MODE.Hold && h.gpsAge < f.gpsHoldAfter) {
+          this.legStart = { x: p.x, y: p.y, z: p.z };
+          this.setMode(MODE.Mission, t, "recovered", "GPS restored: resuming mission", events);
+        }
+      }
+
+      const tg = Object.assign({}, this.last);
+      tg.glide = false;
+
+      switch (this.mode) {
+        case MODE.Mission: {
+          while (this.index < wps.length) {
+            const b = wps[this.index];
+            const inRadius = Math.hypot(b.x - p.x, b.y - p.y) <= g.acceptanceRadius;
+            if (!inRadius && !(g.pathFollowing && this.passedWaypoint(p, Math.hypot(nav.velE, nav.velN)))) break;
+            this.legStart = b;
+            ++this.index;
+            events.push({ t, kind: "waypoint", text: `Reached WP${this.index}` });
+          }
+          if (this.index >= wps.length) {
+            this.outcome = "complete";
+            events.push({ t, kind: "complete", text: "Mission complete" });
+            return this.last;
+          }
+          const wp = wps[this.index];
+          if (g.pathFollowing) {
+            tg.heading = followLine(this.legStart, wp, p, g.pathGain, g.approachRad);
+            tg.useCourse = true;
+          } else {
+            tg.heading = Math.atan2(wp.x - p.x, wp.y - p.y);
+            tg.useCourse = false;
+          }
+          tg.altitude = wp.z;
+          tg.airspeed = wp.speed;
+          break;
+        }
+        case MODE.Hold:
+          tg.heading = followOrbit(this.holdCenter, g.loiterRadius, p);
+          tg.useCourse = true;
+          break;
+        case MODE.ReturnToLaunch:
+          if (Math.hypot(this.home.x - p.x, this.home.y - p.y) <= g.acceptanceRadius) {
+            this.outcome = "rtl";
+            events.push({ t, kind: "end", text: "Returned to launch" });
+            return this.last;
+          }
+          tg.heading = followLine(this.rtlStart, this.home, p, g.pathGain, g.approachRad);
+          tg.useCourse = true;
+          tg.altitude = f.rtlAltitude;
+          break;
+        case MODE.Glide: {
+          const toHome = Math.hypot(this.home.x - p.x, this.home.y - p.y);
+          tg.heading = toHome > 1.5 * g.loiterRadius
+            ? Math.atan2(this.home.x - p.x, this.home.y - p.y)
+            : followOrbit(this.home, g.loiterRadius, p);
+          tg.useCourse = true;
+          tg.airspeed = f.glideSpeed;
+          tg.glide = true;
+          break;
+        }
+      }
+      this.last = tg;
+      return tg;
+    }
   }
 
   // ---------------------------------------------------------------- simulate
@@ -239,88 +692,190 @@
       maxBankRad: deg2rad(m.aircraft.maxBankDeg), maxGammaRad: deg2rad(m.aircraft.maxGammaDeg),
       minAirspeed: m.aircraft.minAirspeed,
     };
-    const wind = windVector(m);
-    const g = (src, lo, hi) => ({ kp: src.kp, ki: src.ki, kd: src.kd, outMin: lo, outMax: hi });
-    const headingPid = new Pid(g(m.autopilot.heading, -P.maxBankRad, P.maxBankRad));
-    const altitudePid = new Pid(g(m.autopilot.altitude, -P.maxGammaRad, P.maxGammaRad));
-    const airspeedPid = new Pid(g(m.autopilot.airspeed, 0.0, 1.0));
+    const w2 = windVector(m);
+    const baseWind = [w2[0], w2[1], 0.0];
+
+    // Autopilot (mirrors lettuce::Autopilot)
+    const pg = (src, lo, hi) => ({ kp: src.kp, ki: src.ki, kd: src.kd, outMin: lo, outMax: hi });
+    const headingPid = new Pid(pg(m.autopilot.heading, -P.maxBankRad, P.maxBankRad));
+    const altitudePid = new Pid(pg(m.autopilot.altitude, -P.maxGammaRad, P.maxGammaRad));
+    const airspeedPid = new Pid(pg(m.autopilot.airspeed, 0.0, 1.0));
     const useFF = m.autopilot.throttleFeedForward;
-    // Mirrors Autopilot::trimThrottle: drag plus gravity along the flight path.
+    const maxGamma = P.maxGammaRad;
+    const GLIDE_SPEED_GAIN = 0.03;
     const trimThrottle = (airspeed, gamma) => {
       const v = Math.max(airspeed, P.minAirspeed);
       return clamp((P.dragCoeff * v * v + P.massKg * GRAVITY * Math.sin(gamma)) / P.maxThrustN, 0.0, 1.0);
     };
-
-    const wps = m.waypoints;
-    const R = m.sim.acceptanceRadius;
-    let wpIndex = 0;
-    let lastTargets = { heading: 0.0, altitude: 100.0, airspeed: 30.0 };
-    function navUpdate(s) {
-      while (wpIndex < wps.length) {
-        if (Math.hypot(wps[wpIndex].e - s.x, wps[wpIndex].n - s.y) > R) break;
-        ++wpIndex;
+    const glideAngle = (airspeed) => {
+      const v = Math.max(airspeed, P.minAirspeed);
+      return Math.asin(clamp(-P.dragCoeff * v * v / (P.massKg * GRAVITY), -1.0, 1.0));
+    };
+    function autopilot(nav, t, dt) {
+      const u = {};
+      const measured = t.useCourse ? Math.atan2(nav.velE, nav.velN) : nav.heading;
+      u.bankCmd = headingPid.update(wrapPi(t.heading - measured), measured, dt);
+      if (t.glide) {
+        u.throttle = 0.0;
+        u.gammaCmd = clamp(glideAngle(t.airspeed) + GLIDE_SPEED_GAIN * (nav.airspeed - t.airspeed), -maxGamma, maxGamma);
+        return u;
       }
-      if (wpIndex >= wps.length) return lastTargets;
-      const w = wps[wpIndex];
-      lastTargets = { heading: Math.atan2(w.e - s.x, w.n - s.y), altitude: w.alt, airspeed: w.speed };
-      return lastTargets;
+      u.gammaCmd = altitudePid.update(t.altitude - nav.z, nav.z, dt);
+      const ff = useFF ? trimThrottle(t.airspeed, nav.gamma) : 0.0;
+      u.throttle = airspeedPid.update(t.airspeed - nav.airspeed, nav.airspeed, dt, ff);
+      return u;
     }
+
+    const wps = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt, speed: w.speed }));
+    const guidanceCfg = {
+      pathFollowing: m.guidance.pathFollowing, acceptanceRadius: m.sim.acceptanceRadius,
+      pathGain: m.guidance.pathGain, approachRad: deg2rad(m.guidance.approachDeg),
+      loiterRadius: m.guidance.loiterRadius, maxBankRad: P.maxBankRad,
+    };
+    const nav = new Navigator(wps, guidanceCfg, m.failsafe);
 
     let s = {
       x: m.start.e, y: m.start.n, z: m.start.alt, airspeed: m.start.speed,
       heading: wrapPi(deg2rad(m.start.headingDeg)), bank: 0.0, gamma: 0.0,
     };
 
-    // Recorder state (mirrors ReplayRecorder)
-    const period = 1.0 / rateHz;
-    let nextSample = 0.0, started = false, lastWp = 0;
-    const frames = [], events = [];
-    const r2 = (x) => Math.round(x * 100) / 100;
-    function observe(time, st, u, tg, idx) {
-      if (!started) { started = true; lastWp = idx; events.push({ t: r2(time), kind: "start", text: "Mission started" }); }
-      while (lastWp < idx) { ++lastWp; events.push({ t: r2(time), kind: "waypoint", text: `Reached WP${lastWp}` }); }
-      if (time + 1e-9 >= nextSample) {
-        frames.push([r2(time), r2(st.x), r2(st.y), r2(st.z), r2(st.airspeed), r2(rad2deg(st.heading)),
-          r2(rad2deg(st.bank)), r2(rad2deg(st.gamma)), Math.round(u.throttle * 1000) / 1000,
-          r2(rad2deg(tg.heading)), r2(tg.altitude), r2(tg.airspeed), idx]);
-        nextSample += period;
-      }
-    }
-
     const dt = 1.0 / m.sim.physicsHz;
     const div = m.sim.controlDivider;
     const controlDt = dt * div;
     const maxSteps = Math.ceil(m.sim.maxTime / dt);
     const rk4 = m.sim.integrator === "RK4";
-    const result = { complete: false, time: 0.0, waypointsReached: 0, minAltitude: s.z, maxBankDeg: 0.0 };
+    const sc = m.sensors;
+    const env = m.environment;
+
+    // Recorder (mirrors ReplayRecorder)
+    const period = 1.0 / rateHz;
+    let nextSample = 0.0;
+    const frames = [];
+    const r2 = (x) => Math.round(x * 100) / 100;
+    const r3 = (x) => Math.round(x * 1000) / 1000;
+    function observe(f) {
+      if (f.time + 1e-9 >= nextSample) {
+        const st = f.state, nv = f.nav, tg = f.targets;
+        frames.push([r2(f.time), r2(st.x), r2(st.y), r2(st.z), r2(st.airspeed), r2(rad2deg(st.heading)),
+          r2(rad2deg(st.bank)), r2(rad2deg(st.gamma)), r3(f.inputs.throttle),
+          r2(rad2deg(tg.heading)), r2(tg.altitude), r2(tg.airspeed), f.wp,
+          r2(nv.x), r2(nv.y), r2(nv.z), r2(nv.sigE), r2(nv.sigN), r3(nv.corrEN), r2(nv.windE), r2(nv.windN),
+          r2(f.wind[0]), r2(f.wind[1]), f.mode, f.gpsOk ? 1 : 0, f.linkOk ? 1 : 0, f.engineOk ? 1 : 0]);
+        nextSample += period;
+      }
+    }
+
+    const result = {
+      complete: false, outcome: "running", outcomeText: "", time: 0.0, waypointsReached: 0,
+      minAltitude: s.z, maxBankDeg: 0.0, maxEstError: 0.0, maxCrossTrack: 0.0, rmsCrossTrack: 0.0,
+    };
+    const events = [{ t: 0.0, kind: "start", text: "Mission started" }];
+
+    const home = { x: s.x, y: s.y, z: s.z };
+    nav.setHome(home);
+    const sensors = new SensorSuite(sc, 1.0 / controlDt);
+    const ekf = new NavEkf(sc, [s.x, s.y, s.z]);
+    const gustRng = new Rng((sc.seed ^ 0x9E3779B9) | 0);
+    let gust = [0.0, 0.0, 0.0];
+    const gustA = Math.exp(-controlDt / env.gustTau);
+    const gustB = Math.sqrt(1.0 - gustA * gustA);
+
+    const anyActive = (type, t) => m.faults.some((f) => f.type === type && t >= f.start && (f.duration <= 0.0 || t < f.start + f.duration));
+    const transition = (was, now, t, lost, back) => {
+      if (now && !was) events.push({ t, kind: "fault", text: lost });
+      if (!now && was) events.push({ t, kind: "clear", text: back });
+    };
+
+    let gpsLost = false, linkLost = false, engineFailed = false;
+    const health = { gpsAge: 0.0, linkAge: 0.0, engineOk: true };
+    let wind = baseWind;
     let u = { throttle: 0.5, bankCmd: 0.0, gammaCmd: 0.0 };
-    let targets = lastTargets;
+    let f = null;
+    let xteSumSq = 0.0, xteCount = 0;
 
     for (let i = 0; i < maxSteps; ++i) {
       const t = i * dt;
       if (i % div === 0) {
-        targets = navUpdate(s);
-        if (wpIndex >= wps.length) {
+        const k = Math.trunc(i / div);
+
+        const gpsNow = anyActive("gpsLoss", t), linkNow = anyActive("linkLoss", t), engineNow = anyActive("engineOut", t);
+        transition(gpsLost, gpsNow, t, "GPS signal lost", "GPS signal restored");
+        transition(linkLost, linkNow, t, "Command link lost", "Command link restored");
+        transition(engineFailed, engineNow, t, "Engine failure", "Engine restored");
+        gpsLost = gpsNow; linkLost = linkNow; engineFailed = engineNow;
+        health.gpsAge = gpsLost ? health.gpsAge + controlDt : 0.0;
+        health.linkAge = linkLost ? health.linkAge + controlDt : 0.0;
+        health.engineOk = !engineFailed;
+
+        if (env.gustSigma > 0.0) {
+          const ge = gustRng.gaussian();
+          const gn = gustRng.gaussian();
+          const gu = gustRng.gaussian();
+          gust = [gustA * gust[0] + env.gustSigma * gustB * ge,
+                  gustA * gust[1] + env.gustSigma * gustB * gn,
+                  gustA * gust[2] + 0.5 * env.gustSigma * gustB * gu];
+        }
+        wind = [baseWind[0] + gust[0], baseWind[1] + gust[1], baseWind[2] + gust[2]];
+
+        const est = sc.enabled ? ekf.update(sensors.sample(k, s, wind, !gpsLost), controlDt) : navFromTruth(s, wind);
+        const targets = nav.update(est, health, t, events);
+
+        f = {
+          time: t, state: s, nav: est, wind, targets, wp: nav.index, mode: nav.mode,
+          gpsOk: !gpsLost, linkOk: !linkLost, engineOk: !engineFailed, inputs: u,
+        };
+
+        if (nav.outcome !== "running") {
           result.time = t;
-          result.complete = true;
-          observe(t, s, u, targets, wpIndex);
+          result.outcome = nav.outcome;
+          observe(f);
           break;
         }
-        u = {
-          bankCmd: headingPid.update(wrapPi(targets.heading - s.heading), s.heading, controlDt),
-          gammaCmd: altitudePid.update(targets.altitude - s.z, s.z, controlDt),
-          throttle: airspeedPid.update(targets.airspeed - s.airspeed, s.airspeed, controlDt,
-            useFF ? trimThrottle(targets.airspeed, s.gamma) : 0.0),
-        };
-        observe(t, s, u, targets, wpIndex);
+
+        u = autopilot(est, targets, controlDt);
+        f.inputs = u;
+
+        result.maxEstError = Math.max(result.maxEstError, Math.hypot(est.x - s.x, est.y - s.y));
+        if (nav.mode === MODE.Mission) {
+          const xte = distanceToRoute(home, wps, s);
+          result.maxCrossTrack = Math.max(result.maxCrossTrack, Math.abs(xte));
+          xteSumSq += xte * xte;
+          ++xteCount;
+        }
+        observe(f);
       }
-      s = step(P, wind, s, u, dt, rk4);
+
+      s = step(P, wind, engineFailed, s, u, dt, rk4);
       result.minAltitude = Math.min(result.minAltitude, s.z);
       result.maxBankDeg = Math.max(result.maxBankDeg, Math.abs(rad2deg(s.bank)));
       result.time = t + dt;
+
+      if (s.z <= 0.0) {
+        s.z = 0.0;
+        result.minAltitude = 0.0;
+        const fromHome = Math.hypot(s.x - home.x, s.y - home.y);
+        const dist = `${Math.round(fromHome)} m from launch`;
+        if (engineFailed) {
+          result.outcome = "forcedLanding";
+          events.push({ t: result.time, kind: "end", text: fromHome <= 1.5 * guidanceCfg.loiterRadius ? `Glided home: landed ${dist}` : `Forced landing ${dist}` });
+        } else {
+          result.outcome = "crashed";
+          events.push({ t: result.time, kind: "end", text: "Terrain contact" });
+        }
+        f = Object.assign({}, f, { time: result.time, state: s });
+        observe(f);
+        break;
+      }
     }
-    result.waypointsReached = wpIndex;
-    if (result.complete) events.push({ t: r2(result.time), kind: "complete", text: "Mission complete" });
+
+    if (result.outcome === "running") {
+      result.outcome = "timeLimit";
+      events.push({ t: result.time, kind: "end", text: "Time limit reached" });
+    }
+    result.complete = result.outcome === "complete";
+    result.outcomeText = events[events.length - 1].text;
+    result.waypointsReached = nav.index;
+    result.rmsCrossTrack = xteCount > 0 ? Math.sqrt(xteSumSq / xteCount) : 0.0;
 
     return {
       format: "lettuce/replay@1",
@@ -328,21 +883,25 @@
       engine: "browser",
       config: {
         physicsHz: m.sim.physicsHz, controlHz: 1.0 / controlDt, integrator: m.sim.integrator,
-        wind: [wind[0], wind[1]], maxBankDeg: m.aircraft.maxBankDeg, maxGammaDeg: m.aircraft.maxGammaDeg,
+        wind: [baseWind[0], baseWind[1]], maxBankDeg: m.aircraft.maxBankDeg, maxGammaDeg: m.aircraft.maxGammaDeg,
+        sensors: sc.enabled, pathFollowing: m.guidance.pathFollowing, gustSigma: env.gustSigma,
       },
       result: {
-        complete: result.complete, time: r2(result.time), waypointsReached: result.waypointsReached,
+        complete: result.complete, outcome: result.outcome, outcomeText: result.outcomeText,
+        time: r2(result.time), waypointsReached: result.waypointsReached,
         minAltitude: r2(result.minAltitude), maxBankDeg: r2(result.maxBankDeg),
+        maxEstError: r2(result.maxEstError), maxCrossTrack: r2(result.maxCrossTrack), rmsCrossTrack: r2(result.rmsCrossTrack),
       },
       mission: m,
-      waypoints: wps.map((w) => ({ e: w.e, n: w.n, alt: w.alt, speed: w.speed })),
-      events,
-      fields: ["t", "e", "n", "alt", "speed", "heading", "bank", "gamma", "throttle", "tgtHeading", "tgtAlt", "tgtSpeed", "wp"],
+      waypoints: m.waypoints.map((w) => ({ e: w.e, n: w.n, alt: w.alt, speed: w.speed })),
+      events: events.map((e) => ({ t: r2(e.t), kind: e.kind, text: e.text })),
+      fields: ["t", "e", "n", "alt", "speed", "heading", "bank", "gamma", "throttle", "tgtHeading", "tgtAlt", "tgtSpeed", "wp",
+        "estE", "estN", "estAlt", "sigE", "sigN", "corr", "windE", "windN", "trueWindE", "trueWindN", "mode", "gps", "link", "engine"],
       frames,
     };
   }
 
-  const api = { simulate, normalizeMission, windVector, wrapPi, DEFAULT_MISSION, clone };
+  const api = { simulate, normalizeMission, windVector, wrapPi, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Lettuce = api;
 })(typeof window !== "undefined" ? window : globalThis);

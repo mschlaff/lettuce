@@ -24,19 +24,6 @@ std::string jsonEscape(const std::string& s) {
 }  // namespace
 
 void ReplayRecorder::onFrame(const Frame& f) {
-    if (!started_) {
-        started_ = true;
-        lastWp_ = f.waypointIndex;
-        events_.push_back({f.time, "start", "Mission started"});
-    }
-
-    // Waypoint arrivals are detected at full control rate so their
-    // timestamps are exact even though frames are downsampled.
-    while (lastWp_ < f.waypointIndex) {
-        ++lastWp_;
-        events_.push_back({f.time, "waypoint", "Reached WP" + std::to_string(lastWp_)});
-    }
-
     if (f.time + 1e-9 >= nextSampleTime_) {
         frames_.push_back(f);
         nextSampleTime_ += period_;
@@ -50,10 +37,7 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
     const Vec3 wind = mission.windVector();
     const SimConfig& cfg = mission.sim;
     const AircraftParams& params = mission.aircraft;
-    std::vector<ReplayEvent> events = events_;
-    if (result.missionComplete) {
-        events.push_back({result.time, "complete", "Mission complete"});
-    }
+    const std::vector<SimEvent>& events = result.events;
 
     out << std::fixed;
     out << "{\n";
@@ -65,12 +49,19 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
         << ", \"integrator\": \"" << (cfg.integrator == Integrator::RK4 ? "RK4" : "Euler") << "\""
         << ", \"wind\": [" << wind.x << ", " << wind.y << "]"
         << ", \"maxBankDeg\": " << rad2deg(params.maxBankRad)
-        << ", \"maxGammaDeg\": " << rad2deg(params.maxGammaRad) << "},\n";
+        << ", \"maxGammaDeg\": " << rad2deg(params.maxGammaRad)
+        << ", \"sensors\": " << (cfg.sensors.enabled ? "true" : "false")
+        << ", \"pathFollowing\": " << (mission.guidance.pathFollowing ? "true" : "false")
+        << ", \"gustSigma\": " << cfg.environment.gustSigma << "},\n";
 
     out << std::setprecision(2);
     out << "  \"result\": {\"complete\": " << (result.missionComplete ? "true" : "false")
+        << ", \"outcome\": \"" << outcomeName(result.outcome) << "\""
+        << ", \"outcomeText\": \"" << jsonEscape(result.outcomeText) << "\""
         << ", \"time\": " << result.time << ", \"waypointsReached\": " << result.waypointsReached
         << ", \"minAltitude\": " << result.minAltitude << ", \"maxBankDeg\": " << result.maxBankDeg
+        << ", \"maxEstError\": " << result.maxEstError << ", \"maxCrossTrack\": " << result.maxCrossTrack
+        << ", \"rmsCrossTrack\": " << result.rmsCrossTrack
         << "},\n";
 
     out << "  \"mission\": " << missionToJson(mission, 0) << ",\n";
@@ -90,7 +81,9 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
     out << "],\n";
 
     out << "  \"fields\": [\"t\", \"e\", \"n\", \"alt\", \"speed\", \"heading\", \"bank\", "
-           "\"gamma\", \"throttle\", \"tgtHeading\", \"tgtAlt\", \"tgtSpeed\", \"wp\"],\n";
+           "\"gamma\", \"throttle\", \"tgtHeading\", \"tgtAlt\", \"tgtSpeed\", \"wp\", "
+           "\"estE\", \"estN\", \"estAlt\", \"sigE\", \"sigN\", \"corr\", \"windE\", \"windN\", "
+           "\"trueWindE\", \"trueWindN\", \"mode\", \"gps\", \"link\", \"engine\"],\n";
     out << "  \"frames\": [\n";
     for (std::size_t i = 0; i < frames_.size(); ++i) {
         const Frame& f = frames_[i];
@@ -100,6 +93,11 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
             << rad2deg(s.bank) << ',' << rad2deg(s.gamma) << ',' << std::setprecision(3)
             << f.inputs.throttle << ',' << std::setprecision(2) << rad2deg(f.targets.heading)
             << ',' << f.targets.altitude << ',' << f.targets.airspeed << ',' << f.waypointIndex
+            << ',' << f.nav.pos.x << ',' << f.nav.pos.y << ',' << f.nav.pos.z << ',' << f.nav.sigE
+            << ',' << f.nav.sigN << ',' << std::setprecision(3) << f.nav.corrEN << std::setprecision(2)
+            << ',' << f.nav.windE << ',' << f.nav.windN << ',' << f.wind.x << ',' << f.wind.y
+            << ',' << static_cast<int>(f.mode) << ',' << (f.gpsOk ? 1 : 0) << ',' << (f.linkOk ? 1 : 0)
+            << ',' << (f.engineOk ? 1 : 0)
             << ']' << (i + 1 < frames_.size() ? ",\n" : "\n");
     }
     out << "  ]\n}\n";

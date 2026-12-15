@@ -1,12 +1,15 @@
 #pragma once
 // A mission file fully describes one simulation run: start state, wind,
-// aircraft limits, autopilot gains, simulation settings and waypoints.
+// aircraft limits, autopilot gains, guidance, sensors, gusts, failsafes,
+// scheduled faults, simulation settings and waypoints. Every section is
+// optional except the waypoints.
 // The same format is used by the C++ simulator (lettuce --mission) and by
 // the browser mission planner, which keeps the two in sync.
 //
 // Format "lettuce/mission@1". Angles are in degrees and rates in Hz in
 // the file; they are converted to radians and timesteps internally.
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -29,8 +32,9 @@ struct MissionSpec {
 
     AircraftParams aircraft;
     AutopilotGains autopilot;
-    SimConfig sim;
-    double acceptanceRadius = 60.0;
+    GuidanceConfig guidance;
+    FailsafeConfig failsafe;
+    SimConfig sim;   // includes sensors, environment (gusts) and faults
 
     std::vector<Waypoint> waypoints;
 

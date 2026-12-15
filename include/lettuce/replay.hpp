@@ -1,7 +1,8 @@
 #pragma once
 // Records a simulation as a compact JSON replay for the browser viewer
-// (web/viewer.html). Frames are downsampled to `rateHz`; waypoint
-// arrivals and mission start/end are recorded as events at full rate.
+// (web/viewer.html). Frames (truth, estimate, uncertainty, mode, fault
+// flags) are downsampled to `rateHz`; events come from the simulation at
+// full rate, so their times are exact.
 
 #include <ostream>
 #include <string>
@@ -11,12 +12,6 @@
 #include "lettuce/sim.hpp"
 
 namespace lettuce {
-
-struct ReplayEvent {
-    double time = 0.0;
-    std::string kind;   // "start", "waypoint", "complete"
-    std::string text;
-};
 
 class ReplayRecorder {
 public:
@@ -30,15 +25,11 @@ public:
     void write(std::ostream& out, const MissionSpec& mission, const SimResult& result) const;
 
     std::size_t frameCount() const { return frames_.size(); }
-    const std::vector<ReplayEvent>& events() const { return events_; }
 
 private:
     double period_;
     double nextSampleTime_ = 0.0;
-    bool started_ = false;
-    std::size_t lastWp_ = 0;
     std::vector<Frame> frames_;
-    std::vector<ReplayEvent> events_;
 };
 
 }  // namespace lettuce

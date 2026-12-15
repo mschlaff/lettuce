@@ -69,7 +69,8 @@ public:
     AircraftState& state() { return state_; }
     const AircraftParams& params() const { return params_; }
 
-    Vec3 wind;  // m/s, ENU, constant wind added to ground velocity
+    Vec3 wind;  // m/s, ENU, wind added to ground velocity (steady wind + gusts)
+    bool engineFailed = false;  // no thrust, whatever the throttle says
 
 private:
     AircraftParams params_;

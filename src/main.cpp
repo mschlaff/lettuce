@@ -2,7 +2,11 @@
 // survey box demo.
 //
 // Usage: lettuce [--mission m.json] [--csv out.csv] [--replay out.json]
-//                [--euler] [--wind EAST NORTH] [--dump-mission]
+//                [--euler] [--wind EAST NORTH] [--gusts SIGMA] [--seed N]
+//                [--no-sensors] [--direct] [--fault TYPE START DURATION]
+//                [--dump-mission]
+//
+// TYPE is gpsLoss, linkLoss or engineOut; DURATION 0 means until the end.
 
 #include <cmath>
 #include <cstdlib>
@@ -12,6 +16,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "lettuce/mission.hpp"
 #include "lettuce/replay.hpp"
@@ -23,15 +28,18 @@ namespace {
 void usage(const char* argv0) {
     std::cerr << "usage: " << argv0
               << " [--mission m.json] [--csv out.csv] [--replay out.json]\n"
-                 "       [--euler] [--wind EAST NORTH] [--dump-mission]\n";
+                 "       [--euler] [--wind EAST NORTH] [--gusts SIGMA] [--seed N]\n"
+                 "       [--no-sensors] [--direct] [--fault TYPE START DURATION] [--dump-mission]\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     std::string missionPath, csvPath, replayPath;
-    bool euler = false, dump = false, windOverride = false;
-    double windE = 0.0, windN = 0.0;
+    bool euler = false, dump = false, windOverride = false, noSensors = false, direct = false;
+    double windE = 0.0, windN = 0.0, gusts = -1.0;
+    long seed = -1;
+    std::vector<Fault> extraFaults;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--mission") == 0 && i + 1 < argc) {
@@ -44,6 +52,27 @@ int main(int argc, char** argv) {
             euler = true;
         } else if (std::strcmp(argv[i], "--dump-mission") == 0) {
             dump = true;
+        } else if (std::strcmp(argv[i], "--no-sensors") == 0) {
+            noSensors = true;
+        } else if (std::strcmp(argv[i], "--direct") == 0) {
+            direct = true;
+        } else if (std::strcmp(argv[i], "--gusts") == 0 && i + 1 < argc) {
+            gusts = std::atof(argv[++i]);
+        } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            seed = std::atol(argv[++i]);
+        } else if (std::strcmp(argv[i], "--fault") == 0 && i + 3 < argc) {
+            Fault f;
+            const std::string type = argv[++i];
+            if (type == "gpsLoss") f.type = Fault::Type::GpsLoss;
+            else if (type == "linkLoss") f.type = Fault::Type::LinkLoss;
+            else if (type == "engineOut") f.type = Fault::Type::EngineOut;
+            else {
+                usage(argv[0]);
+                return 1;
+            }
+            f.start = std::atof(argv[++i]);
+            f.duration = std::atof(argv[++i]);
+            extraFaults.push_back(f);
         } else if (std::strcmp(argv[i], "--wind") == 0 && i + 2 < argc) {
             windE = std::atof(argv[++i]);
             windN = std::atof(argv[++i]);
@@ -83,6 +112,30 @@ int main(int argc, char** argv) {
         mission.sim.integrator = Integrator::Euler;
         mission.name += ", Euler";
     }
+    if (noSensors) {
+        mission.sim.sensors.enabled = false;
+        mission.name += ", perfect sensors";
+    }
+    if (direct) {
+        mission.guidance.pathFollowing = false;
+        mission.name += ", direct-to-waypoint";
+    }
+    if (gusts >= 0.0) {
+        mission.sim.environment.gustSigma = gusts;
+        std::ostringstream n;
+        n << mission.name << ", gusts " << gusts << " m/s";
+        mission.name = n.str();
+    }
+    if (seed >= 0) mission.sim.sensors.seed = static_cast<std::uint32_t>(seed);
+    for (const Fault& f : extraFaults) {
+        mission.sim.faults.push_back(f);
+        std::ostringstream n;
+        n << mission.name << ", "
+          << (f.type == Fault::Type::GpsLoss ? "GPS loss" : f.type == Fault::Type::LinkLoss ? "lost link" : "engine out")
+          << " at " << f.start << " s";
+        if (f.duration > 0.0) n << " for " << f.duration << " s";
+        mission.name = n.str();
+    }
 
     if (dump) {
         std::cout << missionToJson(mission) << '\n';
@@ -118,11 +171,14 @@ int main(int argc, char** argv) {
     }
 
     std::cout << std::fixed << std::setprecision(1)
-              << mission.name << ": " << (r.missionComplete ? "COMPLETE" : "INCOMPLETE") << '\n'
+              << mission.name << ": " << (r.missionComplete ? "COMPLETE" : "INCOMPLETE")
+              << " (" << r.outcomeText << ")\n"
               << "  waypoints reached: " << r.waypointsReached << '/' << mission.waypoints.size() << '\n'
               << "  flight time:       " << r.time << " s\n"
               << "  min altitude:      " << r.minAltitude << " m\n"
               << "  max bank:          " << r.maxBankDeg << " deg\n"
+              << "  cross-track:       max " << r.maxCrossTrack << " m, RMS " << r.rmsCrossTrack << " m\n"
+              << "  max nav error:     " << r.maxEstError << " m (estimate vs truth)\n"
               << "  final position:    E " << s.pos.x << ", N " << s.pos.y << ", alt " << s.pos.z
               << " m\n";
     if (!csvPath.empty()) std::cout << "  log written to:    " << csvPath << '\n';

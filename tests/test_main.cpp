@@ -8,6 +8,7 @@
 
 #include <sstream>
 
+#include "lettuce/ekf.hpp"
 #include "lettuce/json.hpp"
 #include "lettuce/mission.hpp"
 #include "lettuce/replay.hpp"
@@ -155,7 +156,7 @@ TEST(autopilot_captures_new_heading_and_altitude) {
     Autopilot ap;
     AutopilotTargets t{deg2rad(90.0), 150.0, 30.0};
     for (int i = 0; i < 6000; ++i) {  // 120 s at 50 Hz
-        ac.step(ap.update(ac.state(), t, 0.02), 0.02);
+        ac.step(ap.update(NavState::fromTruth(ac.state(), ac.wind), t, 0.02), 0.02);
     }
     CHECK_NEAR(ac.state().heading, deg2rad(90.0), deg2rad(1.0));
     CHECK_NEAR(ac.state().pos.z, 150.0, 2.0);
@@ -188,7 +189,9 @@ static double climbSpeedDip(bool feedForward) {
     AutopilotGains g;
     g.throttleFeedForward = feedForward;
     std::vector<Waypoint> wps = {{{0, 4000, 150}, 30.0}};
-    Simulation sim(Aircraft({}, s), Autopilot{g}, Navigator{wps});
+    SimConfig cfg;
+    cfg.sensors.enabled = false;  // isolate the control effect from sensor noise
+    Simulation sim(Aircraft({}, s), Autopilot{g}, Navigator{wps}, cfg);
     double worst = 0.0;
     sim.setObserver([&](const Frame& f) { worst = std::max(worst, 30.0 - f.state.airspeed); });
     sim.run();
@@ -251,6 +254,246 @@ TEST(simulation_is_deterministic) {
     CHECK(a.x == b.x && a.y == b.y && a.z == b.z);
 }
 
+// ---------- random numbers ----------
+
+TEST(rng_matches_javascript_reference) {
+    // Values from the JavaScript mulberry32 in web/engine.js: the two
+    // engines must draw identical noise from the same seed.
+    Rng r(1);
+    CHECK(r.nextU32() == 2693262067u);
+    CHECK(r.nextU32() == 11749833u);
+    CHECK(r.nextU32() == 2265367787u);
+    CHECK(r.nextU32() == 4213581821u);
+    Rng wrap(4294967295u);
+    CHECK(wrap.nextU32() == 3850105811u);
+
+    Rng g(42);
+    double sum = 0.0, sumSq = 0.0;
+    const int n = 20000;
+    for (int i = 0; i < n; ++i) {
+        const double x = g.gaussian();
+        sum += x;
+        sumSq += x * x;
+    }
+    CHECK_NEAR(sum / n, 0.0, 0.03);
+    CHECK_NEAR(sumSq / n, 1.0, 0.05);
+}
+
+// ---------- guidance ----------
+
+static SimResult flyDemo(bool pathFollowing, bool sensors, double windE, double windN) {
+    MissionSpec m = MissionSpec::demo();
+    m.guidance.pathFollowing = pathFollowing;
+    m.sim.sensors.enabled = sensors;
+    m.windSpeed = std::hypot(windE, windN);
+    m.windFromDeg = std::fmod(rad2deg(std::atan2(windE, windN)) + 180.0 + 360.0, 360.0);
+    return buildSimulation(m).run();
+}
+
+TEST(cross_track_sign_and_vector_field) {
+    const Vec3 a{0, 0, 0}, b{0, 1000, 0};  // line due North
+    CHECK_NEAR(guidance::crossTrack(a, b, {50, 500, 0}), 50.0, 1e-9);   // right of the line
+    CHECK_NEAR(guidance::crossTrack(a, b, {-20, 500, 0}), -20.0, 1e-9);
+    // On the line: fly along it. Right of it: turn back left. Far away: ~approach angle.
+    CHECK_NEAR(guidance::followLine(a, b, {0, 500, 0}, 0.015, deg2rad(60.0)), 0.0, 1e-12);
+    const double c = guidance::followLine(a, b, {100, 500, 0}, 0.015, deg2rad(60.0));
+    CHECK(c < 0.0 && c > -deg2rad(60.0));
+    CHECK_NEAR(guidance::followLine(a, b, {1e6, 500, 0}, 0.015, deg2rad(60.0)), -deg2rad(60.0), 1e-3);
+    // Orbit: on the circle, north of the centre, clockwise -> fly East.
+    CHECK_NEAR(guidance::followOrbit({0, 0, 0}, 200.0, {0, 200, 0}), kPi / 2.0, 1e-12);
+    // Route distance uses the nearest leg, including home -> WP1.
+    const std::vector<Waypoint> wps = {{{0, 1000, 100}}, {{1000, 1000, 100}}};
+    CHECK_NEAR(guidance::distanceToRoute({0, 0, 0}, wps, {30, 400, 0}), 30.0, 1e-9);
+    CHECK_NEAR(guidance::distanceToRoute({0, 0, 0}, wps, {500, 1040, 0}), 40.0, 1e-9);
+}
+
+TEST(path_following_holds_the_line_in_crosswind) {
+    const SimResult direct = flyDemo(false, false, 6.0, -3.0);
+    const SimResult path = flyDemo(true, false, 6.0, -3.0);
+    CHECK(direct.missionComplete && path.missionComplete);
+    CHECK(path.rmsCrossTrack < 25.0);
+    CHECK(path.rmsCrossTrack * 4.0 < direct.rmsCrossTrack);   // ~16 m vs ~113 m
+    CHECK(path.maxCrossTrack < direct.maxCrossTrack);
+    CHECK(path.maxBankDeg <= 35.0 + 1e-6);
+}
+
+TEST(turn_anticipation_cuts_corners_instead_of_overshooting) {
+    const SimResult path = flyDemo(true, false, 0.0, 0.0);
+    // A 90 degree corner flown as an arc of radius R stays within ~0.41 R
+    // (about 70 m here) of the route; overshooting would be ~R = 130+ m.
+    CHECK(path.maxCrossTrack < 80.0);
+    CHECK(path.time < flyDemo(false, false, 0.0, 0.0).time);
+}
+
+// ---------- sensors and estimation ----------
+
+namespace {
+// Flies a steady 20-degree-bank circle in wind and runs the EKF on the
+// sensor readings. Turning makes wind and heading bias separately observable.
+struct CircleRun {
+    NavEkf ekf;
+    double maxErr = 0.0;
+    double finalErr = 0.0;
+    double maxNormErr = 0.0;   // error / sigma
+    double sigmaAtEndOfOutage = 0.0;
+};
+
+CircleRun flyCircle(double gpsOffFrom, double gpsOffTo) {
+    SensorConfig sc;
+    AircraftState s;
+    s.pos = {0, 0, 100};
+    s.bank = deg2rad(20.0);
+    Aircraft ac({}, s);
+    ac.wind = {4.0, -3.0, 0.0};
+    SensorSuite sensors(sc, 50.0);
+    CircleRun run{NavEkf(sc, s.pos)};
+    ControlInputs u;
+    u.bankCmd = s.bank;
+    u.throttle = Autopilot::trimThrottle(ac.params(), 30.0, 0.0);
+    for (long k = 0; k < 50 * 180; ++k) {
+        const double t = static_cast<double>(k) * 0.02;
+        const bool gps = !(t >= gpsOffFrom && t < gpsOffTo);
+        const NavState n = run.ekf.update(sensors.sample(k, ac.state(), ac.wind, gps), 0.02);
+        const double err = std::hypot(n.pos.x - ac.state().pos.x, n.pos.y - ac.state().pos.y);
+        if (t > 20.0) run.maxErr = std::max(run.maxErr, err);
+        run.finalErr = err;
+        run.maxNormErr = std::max(run.maxNormErr, err / std::max(n.sigE, n.sigN));
+        if (t < gpsOffTo) run.sigmaAtEndOfOutage = std::max(n.sigE, n.sigN);
+        ac.step(u, 0.01);
+        ac.step(u, 0.01);
+    }
+    return run;
+}
+}  // namespace
+
+TEST(ekf_tracks_position_and_learns_wind_and_heading_bias) {
+    const CircleRun r = flyCircle(1e9, 1e9);
+    CHECK(r.maxErr < 3.0);                                               // GPS sigma is 1.5 m
+    CHECK_NEAR(r.ekf.state(NavEkf::WE), 4.0, 0.5);
+    CHECK_NEAR(r.ekf.state(NavEkf::WN), -3.0, 0.5);
+    CHECK_NEAR(rad2deg(r.ekf.state(NavEkf::BH)), 3.0, 0.75);             // true bias 3 deg
+    CHECK_NEAR(r.ekf.state(NavEkf::BB), 4.0, 1.5);                       // true baro bias 4 m
+    CHECK(r.maxNormErr < 4.0);                                           // errors match the claimed sigma
+}
+
+TEST(ekf_dead_reckons_through_gps_loss_with_honest_uncertainty) {
+    const CircleRun r = flyCircle(90.0, 120.0);  // 30 s outage after the filter has converged
+    CHECK(r.sigmaAtEndOfOutage > 5.0);           // uncertainty grows while blind
+    CHECK(r.maxErr < 30.0);                      // dead reckoning on airspeed + heading + wind
+    CHECK(r.maxNormErr < 4.0);                   // ...and the filter knows how unsure it is
+    CHECK(r.finalErr < 3.0);                     // GPS back: snaps back to the truth
+}
+
+TEST(estimator_keeps_the_mission_on_track) {
+    const SimResult truth = flyDemo(true, false, 6.0, -3.0);
+    const SimResult est = flyDemo(true, true, 6.0, -3.0);
+    CHECK(est.missionComplete);
+    CHECK(est.maxEstError < 5.0);
+    CHECK(est.rmsCrossTrack < truth.rmsCrossTrack + 5.0);
+}
+
+TEST(seed_changes_noise_and_gusts_change_the_flight) {
+    MissionSpec m = MissionSpec::demo();
+    const double base = buildSimulation(m).run().time;
+    m.sim.sensors.seed = 2;
+    const double otherSeed = buildSimulation(m).run().time;
+    m.sim.sensors.seed = 1;
+    m.sim.environment.gustSigma = 2.0;
+    const SimResult gusty = buildSimulation(m).run();
+    CHECK(base != otherSeed);
+    CHECK(gusty.time != base);
+    CHECK(gusty.missionComplete);
+}
+
+// ---------- faults and failsafes ----------
+
+static SimResult flyWithFault(Fault::Type type, double start, double duration) {
+    MissionSpec m = MissionSpec::demo();
+    m.sim.faults.push_back({type, start, duration});
+    return buildSimulation(m).run();
+}
+
+static bool hasEvent(const SimResult& r, const std::string& text) {
+    for (const SimEvent& e : r.events) {
+        if (e.text == text) return true;
+    }
+    return false;
+}
+
+TEST(short_gps_loss_holds_then_resumes_the_mission) {
+    const SimResult r = flyWithFault(Fault::Type::GpsLoss, 60.0, 15.0);
+    CHECK(r.missionComplete);
+    CHECK(hasEvent(r, "GPS lost: holding position"));
+    CHECK(hasEvent(r, "GPS restored: resuming mission"));
+    CHECK(r.maxEstError < 15.0);
+}
+
+TEST(long_gps_loss_returns_home_on_dead_reckoning) {
+    const SimResult r = flyWithFault(Fault::Type::GpsLoss, 60.0, 0.0);
+    CHECK(r.outcome == Outcome::ReturnedToLaunch);
+    CHECK(hasEvent(r, "No GPS for too long: returning to launch on dead reckoning"));
+}
+
+TEST(lost_link_triggers_return_to_launch) {
+    const SimResult r = flyWithFault(Fault::Type::LinkLoss, 80.0, 0.0);
+    CHECK(r.outcome == Outcome::ReturnedToLaunch);
+    CHECK(hasEvent(r, "Lost link: returning to launch"));
+    // A short dropout under the 10 s timeout doesn't trigger anything.
+    const SimResult blip = flyWithFault(Fault::Type::LinkLoss, 80.0, 5.0);
+    CHECK(blip.missionComplete);
+    CHECK(!hasEvent(blip, "Lost link: returning to launch"));
+}
+
+TEST(engine_failure_glides_at_best_glide_speed) {
+    MissionSpec m = MissionSpec::demo();
+    m.sim.faults.push_back({Fault::Type::EngineOut, 30.0, 0.0});
+    Simulation sim = buildSimulation(m);
+    double maxSpeedErr = 0.0;
+    sim.setObserver([&](const Frame& f) {
+        if (f.time > 60.0 && f.state.pos.z > 5.0) {
+            maxSpeedErr = std::max(maxSpeedErr, std::abs(f.state.airspeed - m.failsafe.glideSpeed));
+        }
+    });
+    const SimResult r = sim.run();
+    CHECK(r.outcome == Outcome::ForcedLanding);
+    CHECK(hasEvent(r, "Engine failure: gliding toward home"));
+    CHECK(maxSpeedErr < 1.5);                                   // pitch holds the glide speed
+    CHECK(r.events.back().text.rfind("Glided home", 0) == 0);  // close enough to reach home
+    CHECK(sim.aircraft().state().pos.z == 0.0);
+}
+
+TEST(mission_file_round_trips_faults_and_new_sections) {
+    MissionSpec m = MissionSpec::demo();
+    m.guidance.pathFollowing = false;
+    m.guidance.loiterRadius = 250.0;
+    m.sim.sensors.seed = 123456789u;
+    m.sim.sensors.headingBiasDeg = -4.5;
+    m.sim.environment.gustSigma = 1.5;
+    m.failsafe.linkRtlAfter = 12.0;
+    m.sim.faults = {{Fault::Type::GpsLoss, 60.0, 20.0}, {Fault::Type::EngineOut, 150.0, 0.0}};
+    const MissionSpec back = parseMission(missionToJson(m));
+    CHECK(!back.guidance.pathFollowing);
+    CHECK_NEAR(back.guidance.loiterRadius, 250.0, 1e-9);
+    CHECK(back.sim.sensors.seed == 123456789u);
+    CHECK_NEAR(back.sim.sensors.headingBiasDeg, -4.5, 1e-9);
+    CHECK_NEAR(back.sim.environment.gustSigma, 1.5, 1e-9);
+    CHECK_NEAR(back.failsafe.linkRtlAfter, 12.0, 1e-9);
+    CHECK(back.sim.faults.size() == 2);
+    CHECK(back.sim.faults[1].type == Fault::Type::EngineOut);
+    CHECK_NEAR(back.sim.faults[0].duration, 20.0, 1e-9);
+
+    auto rejects = [](const std::string& json) {
+        try { parseMission(json); } catch (const std::exception&) { return true; }
+        return false;
+    };
+    CHECK(rejects("{\"faults\": [{\"type\": \"meteor\"}], \"waypoints\": [{}]}"));
+    CHECK(rejects("{\"faults\": [{\"type\": \"gpsLoss\", \"start\": -1}], \"waypoints\": [{}]}"));
+    CHECK(rejects("{\"failsafe\": {\"gpsHoldAfter\": 10, \"gpsRtlAfter\": 5}, \"waypoints\": [{}]}"));
+    CHECK(rejects("{\"sensors\": {\"seed\": 1.5}, \"waypoints\": [{}]}"));
+    CHECK(rejects("{\"environment\": {\"gustSigma\": 50}, \"waypoints\": [{}]}"));
+    CHECK(!rejects("{\"faults\": [{\"type\": \"linkLoss\", \"start\": 5}], \"waypoints\": [{}]}"));
+}
+
 // ---------- replay ----------
 
 TEST(replay_records_events_and_downsamples) {
@@ -263,9 +506,10 @@ TEST(replay_records_events_and_downsamples) {
     const SimResult r = sim.run();
 
     CHECK(r.missionComplete);
-    // Two waypoint events plus the start event.
-    CHECK(rec.events().size() == 3);
-    CHECK(rec.events()[1].kind == "waypoint");
+    // Start, two waypoints, complete.
+    CHECK(r.events.size() == 4);
+    CHECK(r.events[1].kind == "waypoint");
+    CHECK(r.events.back().kind == "complete");
     // ~10 frames per second of flight.
     const double expected = r.time * 10.0;
     CHECK(std::abs(static_cast<double>(rec.frameCount()) - expected) < 3.0);
@@ -291,7 +535,7 @@ TEST(mission_round_trips_through_json) {
     m.aircraft.maxBankRad = deg2rad(40.0);
     m.autopilot.altitude.ki = 0.002;
     m.sim.integrator = Integrator::Euler;
-    m.acceptanceRadius = 45.0;
+    m.guidance.acceptanceRadius = 45.0;
 
     const MissionSpec back = parseMission(missionToJson(m));
     CHECK(back.name == m.name);
@@ -300,7 +544,7 @@ TEST(mission_round_trips_through_json) {
     CHECK_NEAR(rad2deg(back.aircraft.maxBankRad), 40.0, 1e-9);
     CHECK_NEAR(back.autopilot.altitude.ki, 0.002, 1e-12);
     CHECK(back.sim.integrator == Integrator::Euler);
-    CHECK_NEAR(back.acceptanceRadius, 45.0, 1e-9);
+    CHECK_NEAR(back.guidance.acceptanceRadius, 45.0, 1e-9);
     CHECK(back.waypoints.size() == m.waypoints.size());
     CHECK_NEAR(back.waypoints[2].pos.x, 1500.0, 1e-9);
 }

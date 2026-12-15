@@ -20,6 +20,8 @@ add_library(lettuce_core
   src/replay.cpp
   src/json.cpp
   src/mission.cpp
+  src/sensors.cpp
+  src/ekf.cpp
 )
 target_include_directories(lettuce_core PUBLIC include)
 target_compile_options(lettuce_core PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion)

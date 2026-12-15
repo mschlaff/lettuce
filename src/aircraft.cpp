@@ -27,7 +27,7 @@ StateDerivative Aircraft::derivative(const AircraftState& s, const ControlInputs
     const double gammaCmd = clamp(u.gammaCmd, -p.maxGammaRad, p.maxGammaRad);
 
     StateDerivative d;
-    const double thrust = throttle * p.maxThrustN;
+    const double thrust = engineFailed ? 0.0 : throttle * p.maxThrustN;
     const double drag = p.dragCoeff * v * v;
     d.airspeedDot = (thrust - drag) / p.massKg - kGravity * std::sin(s.gamma);
     d.headingDot = kGravity * std::tan(s.bank) / v;
