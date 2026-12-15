@@ -28,7 +28,10 @@ def main():
     with open(sys.argv[1]) as f:
         for row in csv.DictReader(f):
             for k, v in row.items():
-                cols.setdefault(k, []).append(float(v))
+                try:
+                    cols.setdefault(k, []).append(float(v))
+                except ValueError:
+                    cols.setdefault(k, []).append(v)  # text columns, e.g. the flight mode
 
     t = cols["t"]
     fig, ax = plt.subplots(2, 2, figsize=(11, 8))
@@ -36,6 +39,8 @@ def main():
 
     track = ax[0][0]
     track.plot(cols["east"], cols["north"], lw=2, label="flight path")
+    if "est_east" in cols:
+        track.plot(cols["est_east"], cols["est_north"], lw=1, ls="--", color="#2b7fa0", label="EKF estimate")
     wx, wy = zip(*WAYPOINTS)
     track.scatter(wx, wy, marker="x", s=80, color="crimson", zorder=3, label="waypoints")
     track.scatter([0], [0], marker="o", s=50, color="black", zorder=3, label="start")

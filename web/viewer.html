@@ -17,6 +17,7 @@
     --rule: #2b4433;        /* hairlines and grid */
     --friendly: #8fd46b;    /* our aircraft and its track */
     --ghost: #c59df0;       /* comparison run */
+    --est: #6fd3e3;         /* flight software's estimate and its uncertainty */
     --plan: #d9d3c2;        /* planned route and waypoints */
     --caution: #f0a93b;     /* targets, limits, active waypoint, wind */
     --text: #d3e3d5;
@@ -65,7 +66,7 @@
   }
   .run select { max-width: 360px; font-family: var(--cond); font-size: 15px; }
   .status { font: 500 14px/1 var(--cond); padding: 5px 9px; border-radius: 3px; border: 1px solid currentColor; white-space: nowrap; }
-  .status.ok { color: var(--ok); } .status.bad { color: var(--caution); }
+  .status.ok { color: var(--ok); } .status.warn { color: var(--caution); } .status.bad { color: var(--bad); }
   .btn {
     background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px;
     padding: 6px 12px; cursor: pointer; font-family: var(--cond); font-size: 15px; white-space: nowrap;
@@ -104,6 +105,33 @@
   .events button { width: 100%; display: grid; grid-template-columns: 52px 1fr; gap: 6px; text-align: left; background: none; border: 0; padding: 6px 4px; cursor: pointer; border-radius: 3px; color: var(--dim); font-size: 14px; }
   .events button:hover { background: var(--panel-2); }
   .events button.past { color: var(--text); }
+  .events button.past.k-fault { color: var(--bad); }
+  .events button.past.k-failsafe { color: var(--caution); }
+  .events button.past.k-recovered, .events button.past.k-clear { color: var(--ok); }
+  .events button.past.k-end, .events button.past.k-complete { color: var(--text); font-weight: 600; }
+  .legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--dim); }
+  .legend .sw { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--est); background: rgba(111,211,227,.18); flex: none; }
+
+  .statusbar { display: flex; flex-wrap: wrap; gap: 5px; margin: -2px 0 14px; }
+  .mode-badge { font: 600 14px/1 var(--cond); padding: 5px 9px; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--friendly); color: var(--friendly); }
+  .mode-badge.m1 { border-color: var(--caution); color: var(--caution); }
+  .mode-badge.m2 { border-color: var(--est); color: var(--est); }
+  .mode-badge.m3 { border-color: var(--bad); color: var(--bad); }
+  .health { display: inline-flex; align-items: center; gap: 5px; font: 500 13px/1 var(--cond); padding: 5px 7px; border-radius: 3px; border: 1px solid var(--rule); color: var(--dim); }
+  .health::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .health.down { color: var(--bad); border-color: rgba(240,138,122,.6); }
+  .health.down::before { background: var(--bad); }
+
+  .fault-list { list-style: none; margin: 0 0 4px; padding: 0; }
+  .fault-list li { display: grid; grid-template-columns: 1fr 1fr auto; grid-template-areas: "type type del" "start dur del"; gap: 4px 8px; align-items: end; padding: 8px 0; border-bottom: 1px dashed var(--rule); }
+  .fault-list li:last-child { border-bottom: 0; }
+  .fault-list .ftype { grid-area: type; font: 600 15px var(--cond); color: var(--bad); }
+  .fault-list label { display: grid; font-size: 11px; color: var(--dim); }
+  .fault-list label:nth-of-type(1) { grid-area: start; }
+  .fault-list label:nth-of-type(2) { grid-area: dur; }
+  .fault-list input { width: 100%; padding: 3px 5px; font-size: 14px; color: var(--text); }
+  .fault-list .btn { grid-area: del; align-self: center; }
+  .fault-list:empty::before { content: "No faults scheduled. The flight runs clean."; font-size: 13px; color: var(--dim); }
   .events time { font-family: var(--cond); }
 
   /* planner editing */
@@ -242,6 +270,7 @@
           <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true"><path d="M0,-9 L7,7 L0,3 L-7,7 Z" fill="#8fd46b"/></svg>
           <div><b>UAV-1</b><small id="trackSub">Fixed-wing, friendly</small></div>
         </div>
+        <div class="legend" id="estLegend"><span class="sw"></span>Flight software's estimate, with 95% uncertainty</div>
         <div class="track ghost" id="ghostCard" hidden>
           <svg width="22" height="22" viewBox="-11 -11 22 22" aria-hidden="true"><path d="M0,-9 L7,7 L0,3 L-7,7 Z" fill="#c59df0"/></svg>
           <div><b>Compare</b><small id="ghostName"></small></div>
@@ -311,6 +340,12 @@
     <div class="replay-only">
       <div class="section">
         <h2>Telemetry</h2>
+        <div class="statusbar">
+          <span class="mode-badge" id="vMode">Mission</span>
+          <span class="health" id="hGps">GPS</span>
+          <span class="health" id="hLink">Link</span>
+          <span class="health" id="hEng">Engine</span>
+        </div>
         <div class="readout">
           <div class="metric"><div class="label">Altitude</div><div class="value" id="vAlt">–</div><div class="target" id="tAlt"></div></div>
           <div class="metric"><div class="label">Airspeed</div><div class="value" id="vSpd">–</div><div class="target" id="tSpd"></div></div>
@@ -332,6 +367,10 @@
           <dt>Next waypoint</dt><dd id="vWp">–</dd>
           <dt>Distance to go</dt><dd id="vDist">–</dd>
           <dt>Off planned route</dt><dd id="vXte">–</dd>
+          <dt>Nav error (est. vs true)</dt><dd id="vNavErr">–</dd>
+          <dt>Uncertainty (95%)</dt><dd id="vSig">–</dd>
+          <dt>Wind, estimated</dt><dd id="vWindEst">–</dd>
+          <dt>Wind, actual</dt><dd id="vWindTrue">–</dd>
           <dt>Position east</dt><dd id="vE">–</dd>
           <dt>Position north</dt><dd id="vN">–</dd>
           <dt>Ground speed</dt><dd id="vGs">–</dd>
@@ -356,6 +395,32 @@
             </div>
           </div>
         </div>
+        <div class="fields" style="margin-top:10px" id="envFields"></div>
+      </div>
+      <div class="section">
+        <h2>Faults</h2>
+        <p class="hint">Schedule failures to test the failsafes. A duration of 0 lasts until the end of the flight.</p>
+        <ol class="fault-list" id="faultList"></ol>
+        <div class="row-btns" id="faultAdd">
+          <button class="btn small" type="button" data-add="gpsLoss">Add GPS loss</button>
+          <button class="btn small" type="button" data-add="linkLoss">Add lost link</button>
+          <button class="btn small" type="button" data-add="engineOut">Add engine failure</button>
+        </div>
+      </div>
+      <div class="section">
+        <h2>Failsafes</h2>
+        <p class="hint">GPS lost: hold in a circle, then return home on dead reckoning. Link lost: return home. Engine out: glide home.</p>
+        <div class="fields" id="fsFields"></div>
+      </div>
+      <div class="section">
+        <h2>Sensors and estimation</h2>
+        <div class="fields" id="snFields"></div>
+        <details><summary>More sensor noise</summary><div class="fields" id="snMore"></div></details>
+      </div>
+      <div class="section">
+        <h2>Guidance</h2>
+        <div class="fields" id="gdFields"></div>
+        <details><summary>Path-following tuning</summary><div class="fields" id="gdMore"></div></details>
       </div>
       <div class="section">
         <h2>Aircraft</h2>
@@ -424,13 +489,22 @@
   const C = {
     ground: "#0f1a13", rule: "#2b4433", ruleSoft: "rgba(43,68,51,.55)",
     friendly: "#8fd46b", ghost: "#c59df0", plan: "#d9d3c2", caution: "#f0a93b", text: "#d3e3d5", dim: "#839c89",
+    est: "#6fd3e3", bad: "#f08a7a", ok: "#c3e88f",
   };
+  const MODE_LABEL = ["Mission", "Hold", "Return to launch", "Glide"];
+  const MODE_COLOR = ["#8fd46b", "#f0a93b", "#6fd3e3", "#f08a7a"];
+  const FAULTS = [["gpsLoss", "GPS loss"], ["linkLoss", "Lost link"], ["engineOut", "Engine failure"]];
+  const FAULT_LABEL = Object.fromEntries(FAULTS);
+  const K95 = 2.45;  // 95% of a 2-D Gaussian lies within 2.45 sigma
   const FONT = (w, s) => `${w} ${s}px 'Barlow Semi Condensed', sans-serif`;
   const SPEEDS = [1, 2, 5, 10, 20];
   const CHANNELS = [
-    { key: "alt", label: "Altitude", unit: "m", target: "tgtAlt" },
-    { key: "speed", label: "Airspeed", unit: "m/s", target: "tgtSpeed" },
-    { key: "bank", label: "Bank", unit: "°", limit: true },
+    { label: "Altitude", unit: "m", get: (f, x) => f[x.alt], target: (f, x) => f[x.tgtAlt] },
+    { label: "Airspeed", unit: "m/s", get: (f, x) => f[x.speed], target: (f, x) => f[x.tgtSpeed] },
+    { label: "Bank", unit: "°", get: (f, x) => f[x.bank], limit: true },
+    { label: "Nav error", unit: "m", needsEst: true,
+      get: (f, x) => x.estE === undefined ? 0 : Math.hypot(f[x.estE] - f[x.e], f[x.estN] - f[x.n]),
+      bound: (f, x) => x.estE === undefined ? 0 : K95 * Math.max(f[x.sigE], f[x.sigN]) },
   ];
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const $ = (id) => document.getElementById(id);
@@ -463,6 +537,21 @@
       const m = withWps("Tight turns in strong wind", [
         [0, 400, 100, 28], [300, 400, 100, 28], [300, 100, 100, 28], [600, 100, 100, 28], [600, 500, 100, 28], [0, 0, 100, 28]]);
       m.wind = { speed: 10, fromDeg: 300 }; m.sim.maxTime = 400; return m; } },
+    { name: "Gusty crosswind", make: () => {
+      const m = Sim.clone(Sim.DEFAULT_MISSION); m.name = "Gusty crosswind";
+      m.wind = { speed: 7, fromDeg: 250 }; m.environment.gustSigma = 2.5; return m; } },
+    { name: "GPS dropout: hold, then resume", make: () => {
+      const m = Sim.clone(Sim.DEFAULT_MISSION); m.name = "GPS dropout";
+      m.faults = [{ type: "gpsLoss", start: 60, duration: 20 }]; return m; } },
+    { name: "GPS lost for good: home on dead reckoning", make: () => {
+      const m = Sim.clone(Sim.DEFAULT_MISSION); m.name = "GPS lost for good";
+      m.wind = { speed: 6, fromDeg: 250 }; m.faults = [{ type: "gpsLoss", start: 60, duration: 0 }]; return m; } },
+    { name: "Lost link: return to launch", make: () => {
+      const m = Sim.clone(Sim.DEFAULT_MISSION); m.name = "Lost link";
+      m.faults = [{ type: "linkLoss", start: 80, duration: 0 }]; return m; } },
+    { name: "Engine failure: glide home", make: () => {
+      const m = Sim.clone(Sim.DEFAULT_MISSION); m.name = "Engine failure";
+      m.faults = [{ type: "engineOut", start: 100, duration: 0 }]; return m; } },
   ];
   function withWps(name, list) {
     const m = Sim.clone(Sim.DEFAULT_MISSION);
@@ -561,17 +650,39 @@
       bank: L("bank"), gamma: L("gamma"), throttle: L("throttle"),
       tgtHeading: (a[idx.tgtHeading] + 360) % 360, tgtAlt: a[idx.tgtAlt], tgtSpeed: a[idx.tgtSpeed],
       wp: a[idx.wp], index: i,
+      hasEst: idx.estE !== undefined,
+      estE: idx.estE !== undefined ? L("estE") : 0, estN: idx.estN !== undefined ? L("estN") : 0,
+      sigE: idx.sigE !== undefined ? a[idx.sigE] : 0, sigN: idx.sigN !== undefined ? a[idx.sigN] : 0,
+      corr: idx.corr !== undefined ? a[idx.corr] : 0,
+      windE: idx.windE !== undefined ? a[idx.windE] : 0, windN: idx.windN !== undefined ? a[idx.windN] : 0,
+      trueWindE: idx.trueWindE !== undefined ? a[idx.trueWindE] : 0, trueWindN: idx.trueWindN !== undefined ? a[idx.trueWindN] : 0,
+      mode: idx.mode !== undefined ? a[idx.mode] : 0,
+      gps: idx.gps !== undefined ? a[idx.gps] : 1, link: idx.link !== undefined ? a[idx.link] : 1,
+      engine: idx.engine !== undefined ? a[idx.engine] : 1,
     };
   }
 
-  // Distance from (e,n) to the planned leg the aircraft is flying.
-  function crossTrack(r, s) {
-    const wps = r.waypoints, i = Math.min(s.wp, wps.length - 1);
-    const a = i === 0 ? { e: r.frames[0][F.e], n: r.frames[0][F.n] } : wps[i - 1], b = wps[i];
-    const dx = b.e - a.e, dy = b.n - a.n, L2 = dx * dx + dy * dy;
-    if (!L2) return Math.hypot(s.e - a.e, s.n - a.n);
-    const u = Math.max(0, Math.min(1, ((s.e - a.e) * dx + (s.n - a.n) * dy) / L2));
-    return Math.hypot(s.e - (a.e + u * dx), s.n - (a.n + u * dy));
+  const hasEst = (r) => !!r && r.fields.includes("estE") && !!r.config.sensors;
+
+  // Distance from (e,n) to the nearest point of the planned route
+  // home -> WP1 -> ... (same measure as the C++ simulator).
+  function routeDistance(r, idx, e, n) {
+    let ae = r.frames[0][idx.e], an = r.frames[0][idx.n];
+    let best = Math.hypot(e - ae, n - an);
+    for (const w of r.waypoints) {
+      const dx = w.e - ae, dy = w.n - an, L2 = dx * dx + dy * dy;
+      const u = L2 > 0 ? Math.max(0, Math.min(1, ((e - ae) * dx + (n - an) * dy) / L2)) : 0;
+      best = Math.min(best, Math.hypot(e - (ae + u * dx), n - (an + u * dy)));
+      ae = w.e; an = w.n;
+    }
+    return best;
+  }
+
+  // Ellipse axes (m) and rotation (screen radians) for the 95% region.
+  function ellipse95(sigE, sigN, corr) {
+    const a = sigE * sigE, d = sigN * sigN, b = corr * sigE * sigN;
+    const mid = (a + d) / 2, rad = Math.sqrt(((a - d) / 2) ** 2 + b * b);
+    return { major: K95 * Math.sqrt(Math.max(mid + rad, 0)), minor: K95 * Math.sqrt(Math.max(mid - rad, 0)), rot: -0.5 * Math.atan2(2 * b, a - d) };
   }
 
   // Extra statistics computed from the recorded frames.
@@ -579,22 +690,19 @@
     if (r._stats) return r._stats;
     const idx = {}; r.fields.forEach((f, k) => (idx[f] = k));
     const fr = r.frames;
-    let dist = 0, thr = 0, maxXte = 0;
+    let dist = 0, thr = 0, maxXte = 0, sumSq = 0, cnt = 0;
     for (let i = 0; i < fr.length; i++) {
       if (i) dist += Math.hypot(fr[i][idx.e] - fr[i - 1][idx.e], fr[i][idx.n] - fr[i - 1][idx.n]);
       thr += fr[i][idx.throttle];
-      const s = { e: fr[i][idx.e], n: fr[i][idx.n], wp: fr[i][idx.wp] };
-      if (s.wp < r.waypoints.length) {
-        const wps = r.waypoints, j = s.wp;
-        const a = j === 0 ? { e: fr[0][idx.e], n: fr[0][idx.n] } : wps[j - 1], b = wps[j];
-        const dx = b.e - a.e, dy = b.n - a.n, L2 = dx * dx + dy * dy || 1;
-        const u = Math.max(0, Math.min(1, ((s.e - a.e) * dx + (s.n - a.n) * dy) / L2));
-        maxXte = Math.max(maxXte, Math.hypot(s.e - (a.e + u * dx), s.n - (a.n + u * dy)));
+      const inMission = idx.mode === undefined || fr[i][idx.mode] === 0;
+      if (inMission && fr[i][idx.wp] < r.waypoints.length) {
+        const d = routeDistance(r, idx, fr[i][idx.e], fr[i][idx.n]);
+        maxXte = Math.max(maxXte, d); sumSq += d * d; cnt++;
       }
     }
     let planned = 0, pe = fr[0][idx.e], pn = fr[0][idx.n];
     for (const w of r.waypoints) { planned += Math.hypot(w.e - pe, w.n - pn); pe = w.e; pn = w.n; }
-    return (r._stats = { dist, planned, avgThr: thr / fr.length, maxXte });
+    return (r._stats = { dist, planned, avgThr: thr / fr.length, maxXte, rmsXte: cnt ? Math.sqrt(sumSq / cnt) : 0 });
   }
 
   // ================================================================ replay side panels
@@ -602,11 +710,22 @@
     $("wpList").innerHTML = run.waypoints.map((w, i) =>
       `<li><span class="id">WP${i + 1}</span><span class="meta">${Math.round(w.alt)} m at ${Math.round(w.speed)} m/s</span><span class="meta">${fmtKm(w.e)} east, ${fmtKm(w.n)} north</span></li>`).join("");
     $("eventList").innerHTML = run.events.map((ev) =>
-      `<li><button type="button" data-t="${+ev.t}"><time>${fmtTime(ev.t, false)}</time><span>${esc(ev.text)}</span></button></li>`).join("");
+      `<li><button type="button" class="k-${esc(ev.kind)}" data-t="${+ev.t}"><time>${fmtTime(ev.t, false)}</time><span>${esc(ev.text)}</span></button></li>`).join("");
     const r = run.result;
     const st = $("status");
-    st.textContent = r.complete ? `Complete in ${fmtTime(r.time, false)}` : `Incomplete: ${r.waypointsReached} of ${run.waypoints.length} waypoints`;
-    st.className = "status " + (r.complete ? "ok" : "bad");
+    const outcome = r.outcome || (r.complete ? "complete" : "timeLimit");
+    const glidedHome = outcome === "forcedLanding" && /^Glided home/.test(r.outcomeText || "");
+    st.textContent = outcome === "complete" ? `Complete in ${fmtTime(r.time, false)}`
+      : outcome === "rtl" ? `Returned to launch at ${fmtTime(r.time, false)}`
+      : outcome === "timeLimit" ? `Incomplete: ${r.waypointsReached} of ${run.waypoints.length} waypoints`
+      : (r.outcomeText || outcome);
+    st.className = "status " + (outcome === "complete" ? "ok" : outcome === "rtl" || glidedHome ? "warn" : "bad");
+    $("estLegend").hidden = !hasEst(run);
+    const navBtn = $("channels").children[3];
+    if (navBtn) {
+      navBtn.disabled = !hasEst(run);
+      if (!hasEst(run) && channel === 3) $("channels").children[0].click();
+    }
     $("profile").setAttribute("aria-valuemax", duration().toFixed(1));
     $("trackSub").textContent = run.engine === "browser" ? "Fixed-wing, browser engine" : "Fixed-wing, C++ engine";
     buildSummary();
@@ -620,16 +739,25 @@
       const w = r.config.wind || [0, 0], s = Math.hypot(w[0], w[1]);
       return s ? `${s.toFixed(1)} m/s from ${Math.round((Math.atan2(-w[0], -w[1]) * 180 / Math.PI + 360) % 360)}°` : "Calm";
     };
-    add("Outcome", (r) => r.result.complete ? "Complete" : "Incomplete");
+    const faultText = (r) => {
+      const fs = (r.mission && r.mission.faults) || [];
+      return fs.length ? fs.map((f) => `${FAULT_LABEL[f.type] || f.type} at ${fmtTime(f.start, false)}${f.duration > 0 ? ` for ${f.duration} s` : ""}`).join(", ") : "None";
+    };
+    add("Outcome", (r) => r.result.outcomeText || (r.result.complete ? "Mission complete" : "Incomplete"));
     add("Waypoints", (r) => `${r.result.waypointsReached} of ${r.waypoints.length}`);
     add("Flight time", (r) => fmtTime(r.result.time, false));
+    add("Off route, RMS", (r) => `${(r.result.rmsCrossTrack != null ? r.result.rmsCrossTrack : stats(r).rmsXte).toFixed(0)} m`);
+    add("Off route, worst", (r) => `${(r.result.maxCrossTrack != null ? r.result.maxCrossTrack : stats(r).maxXte).toFixed(0)} m`);
+    add("Nav error, worst", (r) => hasEst(r) ? `${r.result.maxEstError.toFixed(1)} m` : "None (perfect sensors)");
+    add("Faults", faultText);
     add("Distance flown", (r) => fmtDist(stats(r).dist));
-    add("Planned route", (r) => fmtDist(stats(r).planned));
-    add("Max off route", (r) => `${stats(r).maxXte.toFixed(0)} m`);
     add("Lowest altitude", (r) => `${r.result.minAltitude.toFixed(1)} m`);
     add("Max bank", (r) => `${r.result.maxBankDeg.toFixed(1)}° of ${r.config.maxBankDeg.toFixed(0)}°`);
     add("Avg throttle", (r) => `${Math.round(stats(r).avgThr * 100)}%`);
     add("Wind", windText);
+    add("Gusts", (r) => r.config.gustSigma ? `${r.config.gustSigma} m/s` : "None");
+    add("Guidance", (r) => r.config.pathFollowing === false ? "Direct to waypoint" : r.config.pathFollowing ? "Path following" : "Direct to waypoint");
+    add("Sensors", (r) => r.config.sensors ? "Noisy, with EKF" : "Perfect (truth)");
     add("Throttle feed-forward", (r) => (r.mission && r.mission.autopilot && r.mission.autopilot.throttleFeedForward === false) ? "Off" : "On");
     add("Integrator", (r) => `${r.config.integrator}, ${Number(r.config.physicsHz).toFixed(0)} Hz`);
     $("summary").innerHTML = rows.map(([l, a, b]) =>
@@ -666,13 +794,37 @@
 
     const total = run.waypoints.length;
     const done = s.wp >= total || (run.result.complete && t >= duration() - 1e-6);
-    if (done) { $("vWp").textContent = "Mission complete"; $("vDist").textContent = "–"; $("vXte").textContent = "–"; }
+    const home = { e: run.frames[0][F.e], n: run.frames[0][F.n] };
+    if (s.mode !== 0) {
+      $("vWp").textContent = ["", "Holding position", "Returning to launch", "Gliding home"][s.mode];
+      $("vDist").textContent = s.mode === 1 ? "–" : `${fmtDist(Math.hypot(home.e - s.e, home.n - s.n))} to home`;
+      $("vXte").textContent = "–";
+    } else if (done) { $("vWp").textContent = "Mission complete"; $("vDist").textContent = "–"; $("vXte").textContent = "–"; }
     else {
       const w = run.waypoints[s.wp];
       $("vWp").textContent = `WP${s.wp + 1} of ${total}`;
       $("vDist").textContent = fmtDist(Math.hypot(w.e - s.e, w.n - s.n));
-      $("vXte").textContent = `${crossTrack(run, s).toFixed(0)} m`;
+      $("vXte").textContent = `${routeDistance(run, F, s.e, s.n).toFixed(0)} m`;
     }
+    const vMode = $("vMode");
+    vMode.textContent = MODE_LABEL[s.mode] || "Mission";
+    vMode.className = `mode-badge m${s.mode}`;
+    const health = (id, ok, up, down) => { const el = $(id); el.textContent = ok ? up : down; el.classList.toggle("down", !ok); };
+    health("hGps", s.gps, "GPS", "No GPS");
+    health("hLink", s.link, "Link", "No link");
+    health("hEng", s.engine, "Engine", "Engine out");
+    const windText = (e, n) => { const sp = Math.hypot(e, n); return sp < 0.05 ? "Calm" : `${sp.toFixed(1)} m/s from ${pad3((Math.atan2(-e, -n) * 180 / Math.PI + 360) % 360)}°`; };
+    if (hasEst(run)) {
+      $("vNavErr").textContent = `${Math.hypot(s.estE - s.e, s.estN - s.n).toFixed(1)} m`;
+      $("vSig").textContent = `±${ellipse95(s.sigE, s.sigN, s.corr).major.toFixed(1)} m`;
+      $("vWindEst").textContent = windText(s.windE, s.windN);
+    } else {
+      $("vNavErr").textContent = "None (perfect sensors)";
+      $("vSig").textContent = "–";
+      $("vWindEst").textContent = "–";
+    }
+    $("vWindTrue").textContent = F.trueWindE !== undefined ? windText(s.trueWindE, s.trueWindN)
+      : windText((run.config.wind || [0, 0])[0], (run.config.wind || [0, 0])[1]);
     $("vE").textContent = `${s.e.toFixed(0)} m`;
     $("vN").textContent = `${s.n.toFixed(0)} m`;
     const fr = run.frames, i = s.index;
@@ -715,7 +867,10 @@
     }
     if (!run) return;
     const pts = run.waypoints.map((w) => [w.e, w.n]);
-    for (let i = 0; i < run.frames.length; i += 5) pts.push([run.frames[i][F.e], run.frames[i][F.n]]);
+    for (let i = 0; i < run.frames.length; i += 5) {
+      pts.push([run.frames[i][F.e], run.frames[i][F.n]]);
+      if (F.estE !== undefined) pts.push([run.frames[i][F.estE], run.frames[i][F.estN]]);
+    }
     if (ghost) for (let i = 0; i < ghost.frames.length; i += 5) pts.push([ghost.frames[i][GF.e], ghost.frames[i][GF.n]]);
     fitPoints(pts);
   }
@@ -856,6 +1011,50 @@
     }
   }
 
+  // Where the flight software thinks it is: a dashed trail, a 95% ellipse
+  // and a ring, joined to the true aircraft when they disagree.
+  function drawEstimateTrail(ctx, s) {
+    const fr = run.frames, last = s.index;
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = "rgba(111,211,227,.6)"; ctx.lineWidth = 1.5; ctx.beginPath();
+    for (let i = 0; i <= last; i++) { const [x, y] = toScreen(fr[i][F.estE], fr[i][F.estN]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    const [ex, ey] = toScreen(s.estE, s.estN); ctx.lineTo(ex, ey); ctx.stroke(); ctx.setLineDash([]);
+  }
+
+  // Drawn over the aircraft. Below ~16 px the ellipse is drawn as a
+  // minimum-size ring so the estimate stays visible at mission zoom.
+  function drawEstimate(ctx, s) {
+    const [ex, ey] = toScreen(s.estE, s.estN);
+    const el = ellipse95(s.sigE, s.sigN, s.corr);
+    const rx = el.major * view.scale, ry = el.minor * view.scale, grow = Math.max(1, 16 / Math.max(rx, 1e-6));
+    ctx.fillStyle = "rgba(111,211,227,.10)"; ctx.strokeStyle = C.est; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(ex, ey, rx * grow, Math.max(ry * grow, 6), el.rot, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    const [tx, ty] = toScreen(s.e, s.n);
+    if (Math.hypot(tx - ex, ty - ey) > 3) {
+      ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(tx, ty); ctx.stroke(); ctx.setLineDash([]);
+    }
+    ctx.fillStyle = C.est; ctx.beginPath(); ctx.arc(ex, ey, 2.5, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Pins where failsafes fired, recoveries happened and the flight ended.
+  function drawEventPins(ctx) {
+    const pins = run.events.filter((ev) => ["failsafe", "recovered", "end"].includes(ev.kind) && ev.t <= t + 1e-6);
+    ctx.font = FONT(600, 12);
+    for (const ev of pins) {
+      const at = sample(run, F, Math.min(ev.t, duration()));
+      const [x, y] = toScreen(at.e, at.n);
+      const color = ev.kind === "recovered" ? C.ok : ev.kind === "failsafe" ? C.caution
+        : /^(Forced|Terrain)/.test(ev.text) ? C.bad : C.est;
+      ctx.fillStyle = color; ctx.strokeStyle = C.ground; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      const label = ev.text.split(":")[0];
+      const w = ctx.measureText(label).width + 10;
+      const lx = Math.max(4, Math.min(mw - w - 4, x - w / 2)), ly = Math.max(4, y - 30);
+      ctx.fillStyle = "rgba(15,26,19,.88)"; ctx.fillRect(lx, ly, w, 19);
+      ctx.fillStyle = color; ctx.fillText(label, lx + 5, ly + 14);
+    }
+  }
+
   function drawReplay(s) {
     const ctx = mctx;
     const home = { e: run.frames[0][F.e], n: run.frames[0][F.n] };
@@ -870,8 +1069,12 @@
       drawTrack(ctx, ghost, GF, gs, C.ghost, "197,157,240", false);
     }
     drawTrack(ctx, run, F, s, C.friendly, "143,212,107", true);
+    if (hasEst(run)) drawEstimateTrail(ctx, s);
+    drawEventPins(ctx);
     if (gs) drawAircraft(ctx, gs, C.ghost, "", "");
-    drawAircraft(ctx, s, C.friendly, "UAV-1", `${s.alt.toFixed(0)} m  ${s.speed.toFixed(0)} m/s`);
+    const tag = s.mode ? `UAV-1 (${["", "HOLD", "RTL", "GLIDE"][s.mode]})` : "UAV-1";
+    drawAircraft(ctx, s, s.mode ? MODE_COLOR[s.mode] : C.friendly, tag, `${s.alt.toFixed(0)} m  ${s.speed.toFixed(0)} m/s`);
+    if (hasEst(run)) drawEstimate(ctx, s);
     drawOverlays(ctx, step, run.config.wind);
   }
 
@@ -979,13 +1182,43 @@
   function drawProfile() {
     const ctx = pctx, fr = run.frames, D = duration(), ch = CHANNELS[channel];
     ctx.clearRect(0, 0, pw, ph); ctx.fillStyle = C.ground; ctx.fillRect(0, 0, pw, ph);
-    const val = (r, idx, f) => f[idx[ch.key]];
     let lo = Infinity, hi = -Infinity;
-    const scan = (r, idx) => { for (const f of r.frames) { lo = Math.min(lo, val(r, idx, f)); hi = Math.max(hi, val(r, idx, f)); if (ch.target) { lo = Math.min(lo, f[idx[ch.target]]); hi = Math.max(hi, f[idx[ch.target]]); } } };
-    scan(run, F); if (ghost) scan(ghost, GF);
+    const scan = (r, idx) => {
+      for (const f of r.frames) {
+        const v = ch.get(f, idx); lo = Math.min(lo, v); hi = Math.max(hi, v);
+        if (ch.target) { const g = ch.target(f, idx); lo = Math.min(lo, g); hi = Math.max(hi, g); }
+        if (ch.bound) hi = Math.max(hi, ch.bound(f, idx));
+      }
+    };
+    scan(run, F); if (ghost && (!ch.needsEst || hasEst(ghost))) scan(ghost, GF);
     if (ch.limit) { lo = Math.min(lo, -run.config.maxBankDeg); hi = Math.max(hi, run.config.maxBankDeg); }
-    const padY = (hi - lo) * 0.15 || 10; lo -= padY; hi += padY;
+    if (ch.bound) { lo = 0; hi = Math.min(hi, Math.max(10, hi)); }
+    const padY = (hi - lo) * 0.15 || 10; if (!ch.bound) lo -= padY; hi += padY;
     const top = 6, bottom = ph - 20, X = (tm) => (tm / D) * pw, Y = (a) => bottom - ((a - lo) / (hi - lo)) * (bottom - top);
+
+    // Fault spans as background bands; non-mission flight modes as a strip along the top.
+    ctx.font = FONT(600, 11);
+    for (const [key, fill, color, label] of [["gps", "rgba(240,138,122,.13)", C.bad, "No GPS"], ["link", "rgba(240,169,59,.13)", C.caution, "No link"], ["engine", "rgba(240,138,122,.24)", C.bad, "Engine out"]]) {
+      if (F[key] === undefined) continue;
+      let start = null;
+      for (let i = 0; i <= fr.length; i++) {
+        const down = i < fr.length && fr[i][F[key]] === 0;
+        if (down && start === null) start = fr[i][F.t];
+        if (!down && start !== null) {
+          const x0 = X(start), x1 = X(i < fr.length ? fr[i][F.t] : D);
+          ctx.fillStyle = fill; ctx.fillRect(x0, top, Math.max(x1 - x0, 2), bottom - top);
+          ctx.fillStyle = color; ctx.fillText(label, x0 + 4, bottom - 6);
+          start = null;
+        }
+      }
+    }
+    if (F.mode !== undefined) {
+      for (let i = 1; i < fr.length; i++) {
+        const m = fr[i - 1][F.mode];
+        if (!m) continue;
+        ctx.fillStyle = MODE_COLOR[m]; ctx.fillRect(X(fr[i - 1][F.t]), 0, X(fr[i][F.t]) - X(fr[i - 1][F.t]) + 0.5, 4);
+      }
+    }
 
     ctx.strokeStyle = C.ruleSoft; ctx.lineWidth = 1; ctx.fillStyle = C.dim; ctx.font = FONT(500, 11);
     const gstep = niceStep((bottom - top) / (hi - lo), 30);
@@ -998,28 +1231,43 @@
     ctx.strokeStyle = C.caution; ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]);
     if (ch.target) {
       ctx.beginPath();
-      fr.forEach((f, i) => { const x = X(f[F.t]), y = Y(f[F[ch.target]]); if (!i) ctx.moveTo(x, y); else { ctx.lineTo(x, Y(fr[i - 1][F[ch.target]])); ctx.lineTo(x, y); } });
+      fr.forEach((f, i) => { const x = X(f[F.t]), y = Y(ch.target(f, F)); if (!i) ctx.moveTo(x, y); else { ctx.lineTo(x, Y(ch.target(fr[i - 1], F))); ctx.lineTo(x, y); } });
+      ctx.stroke();
+    } else if (ch.bound) {
+      // The filter's own 95% bound: the error should stay underneath it.
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(111,211,227,.12)"; ctx.beginPath(); ctx.moveTo(0, Y(0));
+      fr.forEach((f) => ctx.lineTo(X(f[F.t]), Y(Math.min(ch.bound(f, F), hi))));
+      ctx.lineTo(X(D), Y(0)); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = C.est; ctx.setLineDash([5, 4]); ctx.beginPath();
+      fr.forEach((f, i) => { const x = X(f[F.t]), y = Y(Math.min(ch.bound(f, F), hi)); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
       ctx.stroke();
     } else if (ch.limit) {
       for (const v of [run.config.maxBankDeg, -run.config.maxBankDeg]) { ctx.beginPath(); ctx.moveTo(0, Y(v)); ctx.lineTo(pw, Y(v)); ctx.stroke(); }
     }
     ctx.setLineDash([]);
 
-    if (ghost) {
+    if (ghost && (!ch.needsEst || hasEst(ghost))) {
       ctx.strokeStyle = "rgba(197,157,240,.75)"; ctx.lineWidth = 1.5; ctx.beginPath();
-      ghost.frames.forEach((f, i) => { const x = X(f[GF.t]), y = Y(f[GF[ch.key]]); if (x > pw + 2) return; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ghost.frames.forEach((f, i) => { const x = X(f[GF.t]), y = Y(Math.min(ch.get(f, GF), hi)); if (x > pw + 2) return; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
       ctx.stroke();
     }
     const idx = frameIndex(run, F, t);
     ctx.lineWidth = 2; ctx.strokeStyle = "rgba(143,212,107,.35)"; ctx.beginPath();
-    fr.forEach((f, i) => { const x = X(f[F.t]), y = Y(f[F[ch.key]]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    fr.forEach((f, i) => { const x = X(f[F.t]), y = Y(Math.min(ch.get(f, F), hi)); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
     ctx.stroke();
     ctx.strokeStyle = C.friendly; ctx.beginPath();
-    for (let i = 0; i <= idx; i++) { const x = X(fr[i][F.t]), y = Y(fr[i][F[ch.key]]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    for (let i = 0; i <= idx; i++) { const x = X(fr[i][F.t]), y = Y(Math.min(ch.get(fr[i], F), hi)); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
     ctx.stroke();
 
     ctx.font = FONT(600, 11);
     run.events.forEach((ev) => {
+      if (ev.kind === "failsafe" || ev.kind === "recovered") {
+        const x = Math.round(X(ev.t)) + .5;
+        ctx.strokeStyle = ev.kind === "failsafe" ? C.caution : C.ok; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(x, 4); ctx.lineTo(x, bottom); ctx.stroke();
+        return;
+      }
       if (ev.kind !== "waypoint") return;
       const x = Math.round(X(ev.t)) + .5;
       ctx.strokeStyle = C.plan; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, bottom); ctx.lineTo(x, bottom + 6); ctx.stroke();
@@ -1029,7 +1277,7 @@
     const s = sample(run, F, t), px = X(t);
     ctx.strokeStyle = C.text; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke();
     ctx.fillStyle = C.friendly; ctx.strokeStyle = C.ground; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(px, Y(s[ch.key]), 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(px, Y(Math.min(ch.get(fr[idx], F), hi)), 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   }
 
   let scrubbing = false;
@@ -1083,7 +1331,18 @@
     acMain: [["maxBankDeg", "Max bank (°)", 1], ["maxGammaDeg", "Max climb angle (°)", 1], ["minAirspeed", "Stall guard (m/s)", 0.5]],
     acMore: [["massKg", "Mass (kg)", 0.5], ["maxThrustN", "Max thrust (N)", 1], ["dragCoeff", "Drag coefficient", 0.001], ["tauBank", "Roll response (s)", 0.05], ["tauGamma", "Pitch response (s)", 0.05]],
     ap: [["heading", "kp", "Heading P"], ["altitude", "kp", "Altitude P"], ["altitude", "ki", "Altitude I"], ["airspeed", "kp", "Speed P"], ["airspeed", "ki", "Speed I"], ["heading", "ki", "Heading I"]],
+    env: [["gustSigma", "Gusts (m/s)", 0.5], ["gustTau", "Gust length (s)", 0.5]],
+    fs: [["gpsHoldAfter", "Hold after no GPS (s)", 1], ["gpsRtlAfter", "Go home after no GPS (s)", 5], ["linkRtlAfter", "Go home after no link (s)", 1],
+      ["rtlAltitude", "Return altitude (m)", 10], ["glideSpeed", "Glide speed (m/s)", 0.5]],
+    sn: [["seed", "Noise seed", 1], ["gpsHz", "GPS rate (Hz)", 1], ["gpsPosSigma", "GPS noise (m)", 0.5], ["headingBiasDeg", "Compass bias (°)", 0.5], ["baroBias", "Baro bias (m)", 0.5]],
+    snMore: [["gpsAltSigma", "GPS altitude noise (m)", 0.5], ["gpsVelSigma", "GPS velocity noise (m/s)", 0.05], ["headingSigmaDeg", "Compass noise (°)", 0.1],
+      ["airspeedSigma", "Airspeed noise (m/s)", 0.1], ["baroSigma", "Baro noise (m)", 0.1], ["attitudeSigmaDeg", "Attitude noise (°)", 0.1]],
+    gd: [["loiterRadius", "Hold radius (m)", 10]],
+    gdMore: [["pathGain", "Convergence gain (1/m)", 0.001], ["approachDeg", "Max intercept angle (°)", 5]],
   };
+  const SECTIONS = [["env", "environment"], ["fs", "failsafe"], ["sn", "sensors"], ["snMore", "sensors"], ["gd", "guidance"], ["gdMore", "guidance"]];
+  const PREFIX = { env: "env", fs: "fs", sn: "sn", snMore: "sn", gd: "gd", gdMore: "gd" };
+  const checkField = (id, title, sub) => `<label class="check"><input type="checkbox" id="${id}"><span>${title}<small>${sub}</small></span></label>`;
 
   function numField(id, label, value, step, cls = "") {
     return `<label class="${cls}">${label} <input type="number" id="${id}" value="${+value}" step="${step}"></label>`;
@@ -1102,6 +1361,12 @@
       <label>Control rate <select id="sim_controlDivider">${[1, 2, 4, 5, 10].map((d) => `<option value="${d}">every ${d} physics step${d > 1 ? "s" : ""}</option>`).join("")}</select></label>
       ${numField("sim_acceptanceRadius", "Waypoint radius (m)", plan.sim.acceptanceRadius, 5)}
       ${numField("sim_maxTime", "Time limit (s)", plan.sim.maxTime, 30, "wide")}`;
+    for (const [key, sec] of SECTIONS) {
+      const html = FIELD_DEFS[key].map(([k, l, st]) => numField(`${PREFIX[key]}_${k}`, l, plan[sec][k], st)).join("");
+      const head = key === "sn" ? checkField("sn_enabled", "Simulate sensors and the EKF", "Off: the autopilot sees the true state")
+        : key === "gd" ? checkField("gd_pathFollowing", "Follow the path between waypoints", "Off: point straight at the next waypoint") : "";
+      $({ env: "envFields", fs: "fsFields", sn: "snFields", snMore: "snMore", gd: "gdFields", gdMore: "gdMore" }[key]).innerHTML = head + html;
+    }
     syncPlanForms();
   }
 
@@ -1117,8 +1382,12 @@
     $("sim_acceptanceRadius").value = plan.sim.acceptanceRadius;
     $("sim_maxTime").value = plan.sim.maxTime;
     $("wSpeed").value = plan.wind.speed; $("wSpeedRange").value = plan.wind.speed; $("wFrom").value = plan.wind.fromDeg;
+    for (const [key, sec] of SECTIONS) FIELD_DEFS[key].forEach(([k]) => ($(`${PREFIX[key]}_${k}`).value = +plan[sec][k]));
+    $("sn_enabled").checked = plan.sensors.enabled !== false;
+    $("gd_pathFollowing").checked = plan.guidance.pathFollowing !== false;
     drawDial();
     renderPlanList();
+    renderFaults();
   }
 
   // Inputs write straight into the plan (one delegated listener).
@@ -1129,6 +1398,14 @@
     const ok = isFinite(v);
     if (id === "pName") plan.name = el.value;
     else if (id === "ap_ff") plan.autopilot.throttleFeedForward = el.checked;
+    else if (id === "sn_enabled") plan.sensors.enabled = el.checked;
+    else if (id === "gd_pathFollowing") plan.guidance.pathFollowing = el.checked;
+    else if (id.startsWith("env_") && ok) plan.environment[id.slice(4)] = v;
+    else if (id.startsWith("fs_") && ok) plan.failsafe[id.slice(3)] = v;
+    else if (id.startsWith("sn_") && ok) plan.sensors[id.slice(3)] = v;
+    else if (id.startsWith("gd_") && ok) plan.guidance[id.slice(3)] = v;
+    else if (el.dataset.ftype != null) plan.faults[+el.dataset.ftype].type = el.value;
+    else if (el.dataset.fault != null && ok) plan.faults[+el.dataset.fault][el.dataset.k] = v;
     else if (id.startsWith("st_") && ok) plan.start[id.slice(3)] = v;
     else if (id.startsWith("ac_") && ok) plan.aircraft[id.slice(3)] = v;
     else if (id.startsWith("ap_") && ok) { const [, loop, g] = id.split("_"); plan.autopilot[loop][g] = v; }
@@ -1185,6 +1462,28 @@
   $("editWps").addEventListener("focusin", (e) => {
     const row = e.target.closest("[data-row]");
     if (row && +row.dataset.row !== selWp) { selWp = +row.dataset.row; [...$("editWps").children].forEach((li, k) => li.classList.toggle("sel", k === selWp)); render(); }
+  });
+
+  function renderFaults() {
+    $("faultList").innerHTML = plan.faults.map((f, i) => `
+      <li>
+        <select class="ftype" data-ftype="${i}" aria-label="Fault ${i + 1} type">${FAULTS.map(([k, l]) => `<option value="${k}"${k === f.type ? " selected" : ""}>${l}</option>`).join("")}</select>
+        <label>Starts at (s)<input type="number" min="0" step="5" data-fault="${i}" data-k="start" value="${+f.start}"></label>
+        <label>Lasts (s)<input type="number" min="0" step="5" data-fault="${i}" data-k="duration" value="${+f.duration}"></label>
+        <button class="btn icon" type="button" data-fdel="${i}" aria-label="Remove fault ${i + 1}">✕</button>
+      </li>`).join("");
+  }
+  $("faultAdd").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-add]");
+    if (!b) return;
+    plan.faults.push({ type: b.dataset.add, start: 60, duration: b.dataset.add === "gpsLoss" ? 20 : 0 });
+    renderFaults(); planChanged(false);
+  });
+  $("faultList").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-fdel]");
+    if (!b) return;
+    plan.faults.splice(+b.dataset.fdel, 1);
+    renderFaults(); planChanged(false);
   });
 
   function addWaypoint(e, n) {
@@ -1252,7 +1551,8 @@
       ["Rough flight time", plan.waypoints.length ? fmtTime(est, false) : "–"],
       ["Altitude range", alts.length ? `${Math.min(...alts)}–${Math.max(...alts)} m` : "–"],
       ["Min turn radius", `${turnR.toFixed(0)} m`],
-      ["Wind", plan.wind.speed ? `${plan.wind.speed} m/s from ${Math.round(plan.wind.fromDeg)}°` : "Calm"],
+      ["Wind", plan.wind.speed ? `${plan.wind.speed} m/s from ${Math.round(plan.wind.fromDeg)}°${plan.environment.gustSigma ? ", gusty" : ""}` : plan.environment.gustSigma ? "Gusty" : "Calm"],
+      ["Faults", plan.faults.length ? `${plan.faults.length} scheduled` : "None"],
     ].map(([l, v]) => `<div class="stat"><small>${l}</small><b>${esc(v)}</b></div>`).join("");
     if (full) renderPlanList();
     render();
@@ -1309,7 +1609,8 @@
     setMode("replay");
     if (prevIndex >= 0 && runs[prevIndex].name.startsWith(plan.name)) setGhost(String(prevIndex));
     t = 0; playing = true; lastTick = performance.now(); updatePlayIcon();
-    toast(replay.result.complete ? `Mission complete in ${fmtTime(replay.result.time, false)}.` : `Mission incomplete: reached ${replay.result.waypointsReached} of ${replay.waypoints.length} waypoints before the time limit.`);
+    const res = replay.result;
+    toast(res.complete ? `Mission complete in ${fmtTime(res.time, false)}.` : `${res.outcomeText} at ${fmtTime(res.time, false)}.`);
   }
 
   $("editRunBtn").addEventListener("click", () => {

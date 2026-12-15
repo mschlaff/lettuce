@@ -20,6 +20,7 @@ scenarios=(
   "--seed 7 --gusts 3"
   "--fault gpsLoss 60 15"
   "--fault gpsLoss 60 0"
+  "--wind 6 -3 --fault gpsLoss 60 0"
   "--wind 6 -3 --fault gpsLoss 50 20"
   "--fault linkLoss 80 0"
   "--fault engineOut 100 0"
