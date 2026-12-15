@@ -144,6 +144,11 @@
   .edit-wps label { display: grid; font-size: 11px; color: var(--dim); }
   .edit-wps input { width: 100%; padding: 3px 5px; font-size: 14px; color: var(--text); }
   .edit-wps .ops { display: flex; gap: 2px; }
+  .add-wp { margin-top: 10px; padding: 10px; border: 1px dashed var(--rule); border-radius: 4px; }
+  .add-wp .fields input { font-size: 14px; }
+  .add-btn { width: 100%; margin-top: 8px; border-color: var(--friendly); color: var(--friendly); }
+  .add-btn:hover { background: rgba(143,212,107,.10); border-color: var(--friendly); }
+  .add-wp .hint { margin: 6px 0 0; font-size: 12px; }
   .row-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
   .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
   .fields label { display: grid; gap: 2px; font-size: 12px; color: var(--dim); }
@@ -317,8 +322,18 @@
       </div>
       <div class="section">
         <h2>Waypoints <span id="wpCount" class="hint" style="margin:0"></span></h2>
-        <p class="hint">Click the map to add one at the end. Select a row to highlight it on the map.</p>
+        <p class="hint">Click the map to add one, or enter a position below. Click a WP label to select it (click again to deselect).</p>
         <ol class="edit-wps" id="editWps"></ol>
+        <div class="add-wp" id="addWp">
+          <div class="fields">
+            <label>East (m) <input type="number" id="nwE" step="50"></label>
+            <label>North (m) <input type="number" id="nwN" step="50"></label>
+            <label>Altitude (m) <input type="number" id="nwAlt" step="5"></label>
+            <label>Speed (m/s) <input type="number" id="nwSpd" step="0.5"></label>
+          </div>
+          <button class="btn add-btn" type="button" id="addWpBtn">Add waypoint</button>
+          <p class="hint" id="addWpHint">East and north are meters from the map origin. Prefilled with a point beyond the last waypoint.</p>
+        </div>
         <div class="row-btns">
           <button class="btn small" type="button" id="reverseBtn">Reverse order</button>
           <button class="btn small" type="button" id="closeLoopBtn">Return home</button>
@@ -1455,12 +1470,13 @@
         </span>
       </li>`).join("");
     $("wpCount").textContent = `${plan.waypoints.length} total`;
+    refreshAddForm(false);
   }
 
   $("editWps").addEventListener("click", (e) => {
     const b = e.target.closest("[data-op]");
     const pick = e.target.closest("[data-pick]");
-    if (pick) { selWp = +pick.dataset.pick; renderPlanList(); render(); return; }
+    if (pick) { selWp = selWp === +pick.dataset.pick ? -1 : +pick.dataset.pick; renderPlanList(); refreshAddForm(true); render(); return; }
     if (!b) return;
     const i = +b.dataset.i, wps = plan.waypoints;
     if (b.dataset.op === "del") { wps.splice(i, 1); selWp = -1; }
@@ -1470,7 +1486,7 @@
   });
   $("editWps").addEventListener("focusin", (e) => {
     const row = e.target.closest("[data-row]");
-    if (row && +row.dataset.row !== selWp) { selWp = +row.dataset.row; [...$("editWps").children].forEach((li, k) => li.classList.toggle("sel", k === selWp)); render(); }
+    if (row && +row.dataset.row !== selWp) { selWp = +row.dataset.row; [...$("editWps").children].forEach((li, k) => li.classList.toggle("sel", k === selWp)); refreshAddForm(true); render(); }
   });
 
   function renderFaults() {
@@ -1501,6 +1517,46 @@
     selWp = plan.waypoints.length - 1;
     renderPlanList(); planChanged(true);
   }
+
+  // ---- "Add waypoint" form: inserts after the selected waypoint, or at the end.
+  const round10 = (v) => Math.round(v / 10) * 10;
+  function suggestWaypoint() {
+    const wps = plan.waypoints, at = selWp >= 0 ? selWp : wps.length - 1;
+    const prev = at >= 0 ? wps[at] : null;
+    const before = at >= 1 ? wps[at - 1] : { e: plan.start.e, n: plan.start.n };
+    // Continue 600 m in the direction of the previous leg (or the launch heading).
+    let dir = prev ? Math.atan2(prev.e - before.e, prev.n - before.n) : (plan.start.headingDeg * Math.PI) / 180;
+    if (prev && Math.hypot(prev.e - before.e, prev.n - before.n) < 1) dir = 0;
+    const from = prev || { e: plan.start.e, n: plan.start.n };
+    return {
+      e: round10(from.e + 600 * Math.sin(dir)), n: round10(from.n + 600 * Math.cos(dir)),
+      alt: prev ? prev.alt : plan.start.alt, speed: prev ? prev.speed : 30,
+    };
+  }
+  function refreshAddForm(force) {
+    const form = $("addWp");
+    if (!force && form.contains(document.activeElement)) return;  // don't overwrite what's being typed
+    const w = suggestWaypoint();
+    $("nwE").value = w.e; $("nwN").value = w.n; $("nwAlt").value = w.alt; $("nwSpd").value = w.speed;
+    updateAddLabel();
+  }
+  function updateAddLabel() {
+    const last = selWp < 0 || selWp >= plan.waypoints.length - 1;
+    $("addWpBtn").textContent = last ? `Add WP${plan.waypoints.length + 1}` : `Insert after WP${selWp + 1}`;
+  }
+  $("addWpBtn").addEventListener("click", () => {
+    const vals = ["nwE", "nwN", "nwAlt", "nwSpd"].map((id) => parseFloat($(id).value));
+    if (!vals.every(isFinite)) { $("planErr").textContent = "Enter a number in each of east, north, altitude and speed."; return; }
+    const [e, n, alt, speed] = vals;
+    const at = selWp >= 0 ? selWp + 1 : plan.waypoints.length;
+    plan.waypoints.splice(at, 0, { e, n, alt, speed });
+    selWp = at;
+    const [x, y] = toScreen(e, n);
+    if (x < 30 || y < 30 || x > mw - 30 || y > mh - 30) fitMission();  // keep the new point in view
+    renderPlanList(); planChanged(true);
+    refreshAddForm(true);
+  });
+  $("addWp").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("addWpBtn").click(); } });
   $("reverseBtn").addEventListener("click", () => { plan.waypoints.reverse(); selWp = -1; renderPlanList(); planChanged(true); });
   $("closeLoopBtn").addEventListener("click", () => addWaypoint(plan.start.e, plan.start.n));
   $("clearBtn").addEventListener("click", () => { plan.waypoints = []; selWp = -1; renderPlanList(); planChanged(true); });

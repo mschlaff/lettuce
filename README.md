@@ -29,7 +29,7 @@ The browser and C++ engines produce identical flights for all of these, to 0.000
 **[Open the live demo](https://mschlaff.github.io/lettuce/)**. The console has two modes, switched in the top-left:
 
 - **Replay** plays back a recorded flight: a map, live readouts and a timeline you can scrub. The demo page includes seven flights, one for each scenario in the table above.
-- **Plan mission** lets you build your own: click waypoints onto the map, set wind, gusts and failures, and press **Run simulation**. The flight runs in your browser in well under a second and opens in Replay.
+- **Plan mission** lets you build your own: click waypoints onto the map or type in their positions, set wind, gusts and failures, and press **Run simulation**. The flight runs in your browser in well under a second and opens in Replay.
 
 New to it? **[Reading the console](#reading-the-console)** walks through every part of the screen.
 
@@ -101,8 +101,11 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
 
 1. **Presets.** Ready-made missions: shapes (survey box, racetrack, figure eight), weather (gusty crosswind) and failures (GPS dropout, GPS lost for good, lost link, engine failure).
 2. **Waypoints.** Each row sets the altitude and airspeed for the leg flown *toward* that waypoint. ↑ ↓ reorder and ✕ deletes. **Return home** adds a final waypoint at the launch point.
+   - **Add a waypoint by position:** use the box under the list. Enter **East** and **North** (meters from the map origin; the launch point is usually 0, 0), plus altitude and speed, then press **Add** or Enter.
+   - **Prefilled values:** the box suggests a point 600 m past the last waypoint, along the same direction.
+   - **Insert in the middle:** click a waypoint's label (WP2, say) to select it, and the button becomes **Insert after WP2**. Click the label again to deselect, so new waypoints go back to the end.
 3. **Map.** Click to add a waypoint at the end of the route, and drag waypoints or the green launch arrow to move them. The faint dotted circle around each waypoint is the acceptance radius: arriving inside it counts as reaching the waypoint.
-4. **Launch point.** Where the flight starts, with its altitude, heading and speed.
+4. **Launch point.** The green arrow is where the flight starts and the direction it faces. Drag it to move it, or open **Launch point** under the waypoint list to set its position, altitude, heading and speed.
 5. **Wind and gusts.** The dial sets the direction the wind blows **from** (like a weather report), and the slider sets its speed. **Gusts** adds random gusts of that typical strength, and **Gust length** sets how long each gust lasts.
 6. **Faults.** Add failures to test the failsafes: pick the type, when it starts, and how long it lasts (0 means for the rest of the flight).
 7. **More settings.** Click any of these to open it. The right side shows the current setting.
