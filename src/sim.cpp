@@ -81,11 +81,8 @@ void Simulation::begin(std::ostream* csv) {
     cameraRng_ = Rng(sc.seed ^ 0x51ED270Bu);
     cameraEvery_ = std::max(1L, std::lround(1.0 / (controlDt_ * cfg_.camera.rateHz)));
     lastAim_ = -1;
-    heldAim_ = -1;
     gimbalReady_ = false;
-    gimbalPan_ = 0.0;
-    gimbalTilt_ = gimbalRoll_ = 0.0;
-    losAz_ = losEl_ = losAzRate_ = losElRate_ = 0.0;
+    losAzRate_ = losElRate_ = 0.0;
     swingT_ = swingLen_ = 0.0;
 }
 
@@ -149,9 +146,10 @@ void Simulation::stepGimbal(const NavState& nav) {
         }
         const Vec3 was = aimRel_ + move;
         az = std::atan2(aimRel_.x, aimRel_.y);
-        el = std::atan2(-aimRel_.z, aimRel_.normXY());
+        const double steepest = deg2rad(kMaxDepressionDeg);
+        el = std::min(std::atan2(-aimRel_.z, aimRel_.normXY()), steepest);
         azRate = wrapPi(az - std::atan2(was.x, was.y)) / controlDt_;
-        elRate = (el - std::atan2(-was.z, was.normXY())) / controlDt_;
+        elRate = (el - std::min(std::atan2(-was.z, was.normXY()), steepest)) / controlDt_;
     }
 
     // A new target: ease over to it. The swing is a quintic from the old line

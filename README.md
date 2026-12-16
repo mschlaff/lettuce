@@ -126,7 +126,7 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
     - **Ticks along the bottom:** waypoints being reached.
 19. **Background map.** Dark map, street map or none. The map appears when the flight has a real-world origin, with the OpenStreetMap credit in the bottom-right corner. Hover over the map to read the latitude and longitude under the cursor.
 
-**Camera** (in the right rail, and on the map). The cyan outline on the map is the patch of ground in the camera's picture, with a dotted line to its centre. Small red squares are where the targets really are, and a cyan × is where the camera placed each one, shown once the aircraft has been there (zoom in to read how far off it was). The panel draws the picture itself: the ground as a 50 m checkerboard, the targets, and a green box around each one being located. Under it: what the camera is pointed at ("still watching it" when it's a target the aircraft has already passed), the gimbal angles, and how many targets have been located so far.
+**Camera** (in the right rail, and on the map). The cyan outline on the map is the patch of ground in the camera's picture, with a dotted line to its centre. Small red squares are where the targets really are, and a cyan × is where the camera placed each one, shown once the aircraft has been there (zoom in to read how far off it was). The panel draws the picture itself: the ground as a 50 m checkerboard, the targets, and a green box around each one being located. Under it: what the camera is pointed at, the gimbal angles, and how many targets have been located so far.
 
 ### Plan mission mode
 
@@ -453,11 +453,13 @@ The gimbal points at the cue at first, then at the running estimate once it has 
 - **Attitude:** a rate gyro on the gimbal cancels the aircraft's own motion, and the noisy attitude readings only correct it slowly (2 s time constant). The gyro is modeled as perfect from one step to the next.
 - **Aim:** the line to the target is carried forward with the estimated velocity. GPS fixes and new sightings ease it to its new value (1 s) instead of making it jump.
 
-In gusty wind this cuts the median shake (the second difference of the target's pixel, at 10 Hz) from 52 px to about 1 px, and a test keeps it there. It only steers the camera: targets are still located with the same raw estimates, so the accuracy barely changes.
+In gusty wind this cuts the median shake (the second difference of the target's pixel, at 10 Hz) from 52 px to about 1 px, and a test keeps it there. It only steers the camera: targets are still located with the same raw estimates.
 
-**Smooth corners.** When a waypoint is reached, the camera goes straight to the next target in one eased swing: it starts at the rate it was already turning, peaks at about 20°/s, and settles on the new target without overshoot. That is close to the aircraft's own turn rate, so in a corner the gimbal pans about 30° and lets the turn do the rest. The picture stays level throughout, and the camera never points backwards. With no target (holding, or returning home) it looks ahead and down.
+**Smooth corners.** When a waypoint is reached, the camera goes straight to the next target in one eased swing: it starts at the rate it was already turning, peaks at about 20°/s, and settles on the new target without overshoot. That is close to the aircraft's own turn rate, so in a corner the gimbal pans about 30° and lets the turn do the rest. The picture stays level throughout, and the camera never looks back at a target it has passed. It also never aims steeper than 75° down: closer to straight down, a small bank would need the gimbal to pan faster than it can (240°/s), and the picture would spin. With no target (holding, or returning home) it looks ahead and down.
 
 That is a trade. An earlier version kept watching the target it had just passed, looking back until the next one was in useful range. Seeing a target from both sides makes heading errors cancel, and it located the survey box targets to 1.6 m on average instead of 3.3 m. But the picture whipped round by 180° at every corner.
+
+In a team, every aircraft's sightings of a target are pooled.
 
 ### What limits it
 
@@ -577,7 +579,7 @@ Mission files use the `lettuce/mission@1` JSON format. Every section is optional
   "environment": {"gustSigma": 1.5, "gustTau": 3},
   "aircraft": {"massKg": 12.25, "wingSpanM": 2.54, "cd0": 0.04, "energyWh": 1770, "cruiseSpeed": 30},
   "sensors": {"enabled": true, "seed": 1, "gpsHz": 5, "headingBiasDeg": 3},
-  "camera": {"enabled": true, "hfovDeg": 30, "slewDegPerS": 120, "widthPx": 1280, "heightPx": 720, "cueSigma": 20, "pixelSigma": 1.5, "gimbalSigmaDeg": 0.1},
+  "camera": {"enabled": true, "hfovDeg": 30, "slewDegPerS": 240, "widthPx": 1280, "heightPx": 720, "cueSigma": 20, "pixelSigma": 1.5, "gimbalSigmaDeg": 0.1},
   "guidance": {"pathFollowing": true, "loiterRadius": 200},
   "failsafe": {"gpsHoldAfter": 3, "gpsRtlAfter": 30, "linkRtlAfter": 10},
   "faults": [{"type": "gpsLoss", "start": 60, "duration": 20}],

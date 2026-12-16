@@ -85,7 +85,7 @@
       attitudeSigmaDeg: 0.3,
     },
     environment: { gustSigma: 0, gustTau: 3 },
-    camera: { enabled: true, widthPx: 1280, heightPx: 720, hfovDeg: 30, rateHz: 5, slewDegPerS: 120, pixelSigma: 1.5, gimbalSigmaDeg: 0.1, minDepressionDeg: 15, maxRange: 3000, cueSigma: 20 },
+    camera: { enabled: true, widthPx: 1280, heightPx: 720, hfovDeg: 30, rateHz: 5, slewDegPerS: 240, pixelSigma: 1.5, gimbalSigmaDeg: 0.1, minDepressionDeg: 15, maxRange: 3000, cueSigma: 20 },
     failsafe: { gpsHoldAfter: 3, gpsRtlAfter: 30, linkRtlAfter: 10, rtlAltitude: 120, glideSpeed: 24, energyReserveS: 300, energyMargin: 1.3 },
     faults: [],
     waypoints: [
@@ -930,7 +930,7 @@
   const GROUND_ALT = 0.0;
   // Gimbal stabilization time constants, s (mirrors camera.hpp).
   const GIMBAL_ATTITUDE_TAU = 2.0, GIMBAL_AIM_TAU = 1.0;
-  const SWING_PEAK_DEG_PER_S = 20.0, IDLE_DEPRESSION_DEG = 45.0;
+  const SWING_PEAK_DEG_PER_S = 20.0, IDLE_DEPRESSION_DEG = 45.0, MAX_DEPRESSION_DEG = 75.0;
   function cameraTruth(cues, c, seed) {
     const rng = new Rng((seed ^ 0x7A26E7) | 0);
     return cues.map((q) => {
@@ -1133,9 +1133,10 @@
         }
         const was = { x: aimRel.x + move.x, y: aimRel.y + move.y, z: aimRel.z + move.z };
         az = Math.atan2(aimRel.x, aimRel.y);
-        el = Math.atan2(-aimRel.z, Math.hypot(aimRel.x, aimRel.y));
+        const steepest = deg2rad(MAX_DEPRESSION_DEG);
+        el = Math.min(Math.atan2(-aimRel.z, Math.hypot(aimRel.x, aimRel.y)), steepest);
         azRate = wrapPi(az - Math.atan2(was.x, was.y)) / controlDt;
-        elRate = (el - Math.atan2(-was.z, Math.hypot(was.x, was.y))) / controlDt;
+        elRate = (el - Math.min(Math.atan2(-was.z, Math.hypot(was.x, was.y)), steepest)) / controlDt;
       }
 
       // A new target: ease over to it (a quintic, see sim.cpp).

@@ -64,7 +64,7 @@ struct CameraConfig {
     int heightPx = 720;
     double hfovDeg = 30.0;          // horizontal field of view (a zoomed EO camera)
     double rateHz = 5.0;            // frames processed per second
-    double slewDegPerS = 120.0;     // how fast the gimbal can turn, per axis
+    double slewDegPerS = 240.0;     // how fast the gimbal can turn, per axis
     double pixelSigma = 1.5;        // px, detector centroid noise
     double gimbalSigmaDeg = 0.1;    // gimbal encoder noise, per axis
     double minDepressionDeg = 15.0; // ignore sightings flatter than this (ground error explodes)
@@ -80,6 +80,9 @@ constexpr double kGimbalAimTau = 1.0;
 constexpr double kSwingPeakDegPerS = 20.0;
 // Where to look with no target: this far below the horizon, straight ahead.
 constexpr double kIdleDepressionDeg = 45.0;
+// Never aim steeper than this: near straight down, a small bank needs a huge
+// pan, faster than the gimbal can turn, and the picture spins.
+constexpr double kMaxDepressionDeg = 75.0;
 
 struct Pixel {
     double u = 0.0, v = 0.0;

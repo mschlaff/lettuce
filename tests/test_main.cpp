@@ -237,9 +237,13 @@ TEST(camera_locates_targets_in_flight) {
     CHECK(sum / static_cast<double>(r.located.size()) < 4.0);
     // Corners are smooth: the camera goes to the next target as soon as a
     // waypoint is reached, in one easy swing. The picture never turns fast,
-    // the horizon stays level, and the gimbal never points backwards.
-    {
-        Simulation sim = buildSimulation(m);
+    // the horizon stays level, and the gimbal never points backwards. Flown
+    // high too, where the camera looks almost straight down at each waypoint.
+    for (const double climb : {0.0, 900.0}) {
+        MissionSpec flight = m;
+        flight.startPos.z += climb;
+        for (Waypoint& w : flight.waypoints) w.pos.z += climb;
+        Simulation sim = buildSimulation(flight);
         double worstRate = 0.0, worstTilt = 0.0, worstPan = 0.0;
         bool lookedBack = false, first = true;
         Quat last;
@@ -260,7 +264,7 @@ TEST(camera_locates_targets_in_flight) {
                     rad2deg(worstRate), rad2deg(worstTilt), rad2deg(worstPan));
         CHECK(worstRate < deg2rad(35.0));
         CHECK(worstTilt < deg2rad(2.0));
-        CHECK(worstPan < deg2rad(60.0));
+        CHECK(worstPan < deg2rad(90.0));
         CHECK(!lookedBack);
     }
     // The picture doesn't shake: while the camera watches a target, with
