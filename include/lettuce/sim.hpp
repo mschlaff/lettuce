@@ -72,11 +72,13 @@ struct Frame {
     bool avoiding = false;     // turning away from traffic
     unsigned heard = 0;        // bit j set: heard from aircraft j in the last second
     double energy = 1.0;       // fraction of the energy left
-    // Camera (held between camera frames).
+    // Camera. The gimbal moves every control step; the aim and the number
+    // seen are held between camera frames.
     double camPan = 0.0;       // rad, true gimbal pan, clockwise from the nose
     double camTilt = 0.0;      // rad, true gimbal tilt below the horizon
-    int camAim = -1;           // target the camera is aimed at, or -1 (looking straight down)
+    int camAim = -1;           // target the camera is aimed at, or -1 (looking ahead and down)
     int camSeen = 0;           // targets located in the last camera frame
+    double camRoll = 0.0;      // rad, picture roll about the lens (keeps the horizon level)
 };
 
 using FrameObserver = std::function<void(const Frame&)>;
@@ -194,14 +196,28 @@ private:
     double xteSumSq_ = 0.0;
     long xteCount_ = 0;
     // Camera.
-    void cameraStep(const NavState& nav, Frame& f);
+    Vec3 aimPoint(int target) const;
+    void chooseAim();
+    void stepGimbal(const NavState& nav);
+    int detectTargets(const NavState& nav);
     bool cameraTargetsSet_ = false;
     std::vector<Vec3> cues_, truth_;
     std::vector<TargetTrack> tracks_;
     Rng cameraRng_;
     long cameraEvery_ = 1;
     int lastAim_ = -1;
-    double gimbalPan_ = 0.0, gimbalTilt_ = 0.0;   // true gimbal angles
+    double gimbalPan_ = 0.0, gimbalTilt_ = 0.0, gimbalRoll_ = 0.0;   // true gimbal angles
+    // Gimbal stabilization: see camera.hpp.
+    bool gimbalReady_ = false;
+    int heldAim_ = -1;                // target aimRel_ points at
+    AircraftState gyroPrev_;          // attitude at the last step, for the gyro's change since
+    double gimbalHeading_ = 0.0, gimbalGamma_ = 0.0, gimbalBank_ = 0.0;
+    Vec3 aimRel_;                     // smoothed line from the aircraft to the aim point
+    // Line of sight: world azimuth and depression, and their rates.
+    double losAz_ = 0.0, losEl_ = 0.0, losAzRate_ = 0.0, losElRate_ = 0.0;
+    // The swing under way: how far off the new line it started, and how fast.
+    double swingT_ = 0.0, swingLen_ = 0.0;
+    double swingAz_ = 0.0, swingEl_ = 0.0, swingAzRate_ = 0.0, swingElRate_ = 0.0;
 };
 
 }  // namespace lettuce

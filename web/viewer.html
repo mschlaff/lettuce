@@ -943,6 +943,7 @@
       camTilt: idx.camTilt !== undefined ? L("camTilt") : 90,
       camAim: idx.camAim !== undefined ? a[idx.camAim] : -1,
       camSeen: idx.camSeen !== undefined ? a[idx.camSeen] : 0,
+      camRoll: idx.camRoll !== undefined ? lerpAngle(a[idx.camRoll], b[idx.camRoll], u) : 0,
       ended: time > fr[fr.length - 1][idx.t] + 1e-6,
     };
   }
@@ -1516,7 +1517,7 @@
   // ---- camera
   const hasCam = (r) => !!r && !!r.camera && r.camera.enabled && Array.isArray(r.camera.targets) && F.camPan !== undefined;
   const camQuat = (s) => Sim.cameraQuat(Sim.attitudeQuat(s.heading * Math.PI / 180, s.gamma * Math.PI / 180, s.bank * Math.PI / 180),
-    s.camPan * Math.PI / 180, s.camTilt * Math.PI / 180);
+    s.camPan * Math.PI / 180, s.camTilt * Math.PI / 180, s.camRoll * Math.PI / 180);
   // A target's located position is shown once the aircraft has been there.
   function camRevealed(s, i) {
     if (t >= duration() - 1e-6) return true;
@@ -1525,7 +1526,7 @@
   }
   function drawFootprint(ctx, s, strong) {
     if (s.ended) return;
-    const pts = Sim.cameraFootprint(run.camera, { x: s.e, y: s.n, z: s.alt }, s.heading, s.gamma, s.bank, s.camPan, s.camTilt, 3000);
+    const pts = Sim.cameraFootprint(run.camera, { x: s.e, y: s.n, z: s.alt }, s.heading, s.gamma, s.bank, s.camPan, s.camTilt, s.camRoll, 3000);
     ctx.beginPath();
     pts.forEach((q, k) => { const [x, y] = toScreen(q.x, q.y); if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
     ctx.closePath();
@@ -1557,6 +1558,10 @@
   }
   // The simulated image: ground checkered in 50 m squares, fading with range,
   // sky above the horizon, then the targets projected from the true pose.
+  // The checker is averaged over each pixel's patch of ground (box filter), so
+  // its edges glide instead of crawling from one coarse pixel to the next.
+  const fract = (x) => x - Math.floor(x);
+  const squareWave = (p, w) => 2 * (Math.abs(fract((p - 0.5 * w) / 2) - 0.5) - Math.abs(fract((p + 0.5 * w) / 2) - 0.5)) / w;
   let camImg = null, camBuf = null;
   function drawCamView(s) {
     const cv = $("camView");
@@ -1575,16 +1580,25 @@
     const BW = 128, BH = 72;
     if (!camBuf) { camBuf = document.createElement("canvas"); camBuf.width = BW; camBuf.height = BH; camImg = camBuf.getContext("2d").createImageData(BW, BH); }
     const d = camImg.data;
+    // Rays are linear in the pixel: one corner ray plus a step per pixel.
+    const stepU = c.widthPx / BW, stepV = c.heightPx / BH;
+    const r0 = Sim.pixelRay(c, cam, { u: stepU / 2, v: stepV / 2 });
+    const ru = Sim.pixelRay(c, cam, { u: 1.5 * stepU, v: stepV / 2 }), rv = Sim.pixelRay(c, cam, { u: stepU / 2, v: 1.5 * stepV });
+    const du = { x: ru.x - r0.x, y: ru.y - r0.y, z: ru.z - r0.z }, dv = { x: rv.x - r0.x, y: rv.y - r0.y, z: rv.z - r0.z };
     for (let j = 0; j < BH; j++) {
       for (let i = 0; i < BW; i++) {
-        const r = Sim.pixelRay(c, cam, { u: (i + 0.5) * c.widthPx / BW, v: (j + 0.5) * c.heightPx / BH });
+        const r = { x: r0.x + i * du.x + j * dv.x, y: r0.y + i * du.y + j * dv.y, z: r0.z + i * du.z + j * dv.z };
         let R = 38, G = 58, B = 68;   // sky
         if (r.z < 0) {
           const k = -pos.z / r.z, gx = pos.x + k * r.x, gy = pos.y + k * r.y;
           const dist = k * Math.sqrt(r.x * r.x + r.y * r.y + r.z * r.z);
-          const odd = (Math.floor(gx / 50) + Math.floor(gy / 50)) & 1;
+          // How much ground this pixel covers, east and north.
+          const q = pos.z / (r.z * r.z);
+          const wx = q * Math.max(Math.abs(r.x * du.z - du.x * r.z), Math.abs(r.x * dv.z - dv.x * r.z));
+          const wy = q * Math.max(Math.abs(r.y * du.z - du.y * r.z), Math.abs(r.y * dv.z - dv.y * r.z));
+          const odd = 0.5 - 0.5 * squareWave(gx / 50, Math.max(wx / 50, 1e-6)) * squareWave(gy / 50, Math.max(wy / 50, 1e-6));
           const f = Math.min(1, dist / 4000);
-          R = (odd ? 44 : 30) * (1 - f) + 38 * f; G = (odd ? 72 : 50) * (1 - f) + 58 * f; B = (odd ? 46 : 34) * (1 - f) + 68 * f;
+          R = (30 + 14 * odd) * (1 - f) + 38 * f; G = (50 + 22 * odd) * (1 - f) + 58 * f; B = (34 + 12 * odd) * (1 - f) + 68 * f;
         }
         const o = 4 * (j * BW + i);
         d[o] = R; d[o + 1] = G; d[o + 2] = B; d[o + 3] = 255;
@@ -1633,9 +1647,8 @@
     if (!on) return;
     drawCamView(s);
     const name = (i) => (run.team ? `T${i + 1}` : `WP${i + 1}`);
-    const flyingTo = run.team ? (s.mode === 0 ? s.target : -1) : (s.mode === 0 ? s.wp : -1);
-    $("vCamAim").textContent = s.ended ? "–" : s.camAim < 0 ? "Nothing in view: looking straight down"
-      : s.camAim !== flyingTo ? `${name(s.camAim)}, still watching it` : name(s.camAim);
+    $("vCamAim").textContent = s.ended ? "–" : s.camAim < 0 ? "No target: looking ahead"
+      : name(s.camAim);
     const pan = ((s.camPan + 540) % 360) - 180;
     $("vCamGimbal").textContent = s.ended ? "–"
       : `${Math.abs(pan).toFixed(0)}° ${Math.abs(pan) < 0.5 ? "ahead" : pan > 0 ? "right" : "left"}, ${Math.abs(s.camTilt).toFixed(0)}° ${s.camTilt < 0 ? "up (at its limit)" : "down"}`;

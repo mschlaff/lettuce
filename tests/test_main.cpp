@@ -234,26 +234,72 @@ TEST(camera_locates_targets_in_flight) {
         sum += l.error;
         std::printf("  target %.0f m off when reported, located to %.1f m from %d sightings\n", l.cueError, l.error, l.sightings);
     }
-    CHECK(sum / static_cast<double>(r.located.size()) < 3.0);
-    // Reaching a waypoint doesn't drop its target: the camera stays on WP1
-    // through the turn after it, until WP2 can be seen, and then swings over
-    // at no more than its slew rate.
+    CHECK(sum / static_cast<double>(r.located.size()) < 4.0);
+    // Corners are smooth: the camera goes to the next target as soon as a
+    // waypoint is reached, in one easy swing. The picture never turns fast,
+    // the horizon stays level, and the gimbal never points backwards.
     {
         Simulation sim = buildSimulation(m);
-        double reached = -1.0, handover = -1.0, lastPan = 0.0, worstStep = 0.0;
-        bool first = true;
+        double worstRate = 0.0, worstTilt = 0.0, worstPan = 0.0;
+        bool lookedBack = false, first = true;
+        Quat last;
         sim.setObserver([&](const Frame& f) {
-            if (reached < 0.0 && f.waypointIndex == 1) reached = f.time;
-            if (reached >= 0.0 && handover < 0.0 && f.camAim == 1) handover = f.time;
-            if (!first) worstStep = std::max(worstStep, std::abs(wrapPi(f.camPan - lastPan)));
-            lastPan = f.camPan;
+            const Quat cam = cameraQuat(attitudeQuat(f.state.heading, f.state.gamma, f.state.bank), f.camPan, f.camTilt, f.camRoll);
+            if (!first) {
+                const Vec3 a = last.rotate({0, 0, 1}), b = cam.rotate({0, 0, 1});
+                worstRate = std::max(worstRate, std::atan2(a.cross(b).norm(), a.dot(b)) / 0.02);
+            }
+            worstTilt = std::max(worstTilt, std::abs(std::asin(cam.rotate({1, 0, 0}).z)));
+            worstPan = std::max(worstPan, std::abs(f.camPan));
+            if (f.waypointIndex > 0 && f.waypointIndex < 4 && f.time > 45.0 && f.camAim == 0) lookedBack = true;
+            last = cam;
             first = false;
         });
         sim.run();
-        std::printf("  WP1 reached at %.1f s, camera stays on it until %.1f s\n", reached, handover);
-        CHECK(reached > 0.0 && handover > reached + 10.0);
-        // 60 deg/s, one camera frame every 0.2 s: at most 12 deg per frame.
-        CHECK(worstStep <= deg2rad(12.0) + 1e-9);
+        std::printf("  picture turns at most %.0f deg/s, horizon within %.1f deg of level, gimbal pans at most %.0f deg\n",
+                    rad2deg(worstRate), rad2deg(worstTilt), rad2deg(worstPan));
+        CHECK(worstRate < deg2rad(35.0));
+        CHECK(worstTilt < deg2rad(2.0));
+        CHECK(worstPan < deg2rad(60.0));
+        CHECK(!lookedBack);
+    }
+    // The picture doesn't shake: while the camera watches a target, with
+    // sensor noise and gusts, the target moves smoothly across the image.
+    // Second differences of its pixel at 10 Hz (the replay rate); the median
+    // leaves out the deliberate swings between targets and overhead.
+    {
+        MissionSpec gusty = m;
+        gusty.sim.environment.gustSigma = 2.0;
+        Simulation sim = buildSimulation(gusty);
+        std::vector<Vec3> cues;
+        for (const Waypoint& w : gusty.waypoints) cues.push_back(w.pos);
+        const std::vector<Vec3> truth = cameraTruth(cues, gusty.sim.camera, gusty.sim.sensors.seed);
+        const CameraConfig& cc = gusty.sim.camera;
+        std::vector<Pixel> last;
+        std::vector<double> shake;
+        int lastAim = -1;
+        long k = 0;
+        sim.setObserver([&](const Frame& f) {
+            if (k++ % 5 != 0) return;
+            const Quat body = attitudeQuat(f.state.heading, f.state.gamma, f.state.bank);
+            Pixel px;
+            if (f.camAim < 0 || f.camAim != lastAim ||
+                !projectToPixel(cc, f.state.pos, cameraQuat(body, f.camPan, f.camTilt, f.camRoll), truth[static_cast<std::size_t>(f.camAim)], px)) {
+                last.clear();
+            } else {
+                last.push_back(px);
+                if (last.size() > 3) last.erase(last.begin());
+                if (last.size() == 3)
+                    shake.push_back(std::hypot(last[2].u - 2.0 * last[1].u + last[0].u, last[2].v - 2.0 * last[1].v + last[0].v));
+            }
+            lastAim = f.camAim;
+        });
+        sim.run();
+        CHECK(shake.size() > 500);
+        std::sort(shake.begin(), shake.end());
+        const double median = shake.empty() ? 1e9 : shake[shake.size() / 2];
+        std::printf("  picture shake while watching a target: %.2f px median\n", median);
+        CHECK(median < 2.0);
     }
     // Turning the camera off changes nothing else about the flight.
     MissionSpec off = m;
@@ -1269,8 +1315,8 @@ TEST(team_replay_has_one_recording_per_aircraft) {
     const JsonValue* vs = j.get("vehicles");
     CHECK(vs && vs->isArray() && vs->arr.size() == 2);
     const JsonValue* fields = j.get("fields");
-    CHECK(fields && fields->arr.size() == 35);
-    CHECK(vs->arr[0].get("frames")->arr[3].arr.size() == 35);
+    CHECK(fields && fields->arr.size() == 36);
+    CHECK(vs->arr[0].get("frames")->arr[3].arr.size() == 36);
 }
 
 }  // namespace

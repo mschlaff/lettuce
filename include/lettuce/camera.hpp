@@ -7,19 +7,37 @@
 // that pixel back into a point on the ground:
 //
 //   ray in the camera   r_c = ((u - cx) / f, (v - cy) / f, 1)     pinhole model
-//   ray in the world    r_w = q_body * q_pan * q_tilt * q_opt * r_c
+//   ray in the world    r_w = q_body * q_pan * q_tilt * q_opt * q_roll * r_c
 //   ground point        p = pos + t r_w,  with t so that p.z = ground height
 //
 // q_body is the attitude quaternion (yaw from heading, pitch from flight path
-// angle, roll from bank), q_pan and q_tilt are the gimbal angles, and q_opt
+// angle, roll from bank), q_pan and q_tilt are the gimbal angles, q_roll levels the picture, and q_opt
 // turns the optical frame (x right, y down, z along the lens) into the
 // gimbal frame (x forward along the lens, y left, z up).
 //
-// Which target to look at: the one being flown to, once it can be seen
-// usefully (steeper than minDepressionDeg, within maxRange). Until then the
-// camera stays on the last target it was watching, if that one can still be
-// seen, so the feed doesn't leave a target the moment its waypoint is
-// reached. The gimbal turns toward its aim at slewDegPerS.
+// Which target to look at: always the one being flown to. With none (holding,
+// returning home) it looks ahead and down. It never looks back at a target it
+// has passed.
+//
+// The gimbal is stabilized so the picture is steady. It moves every control
+// step, not just once per camera frame, at up to slewDegPerS per axis:
+//   attitude  the bank, flight path and heading estimates are noisy from one
+//             step to the next. The gimbal's own rate gyro (modeled as
+//             perfect over one control step) carries its attitude forward,
+//             and the estimates only correct it slowly (kGimbalAttitudeTau).
+//   aim       the line to the target is carried forward with the estimated
+//             velocity, and GPS fixes and new sightings ease it to its new
+//             value (kGimbalAimTau) instead of making it jump.
+//   swing     changing targets eases the line of sight over in one move, in
+//             world azimuth and depression: it starts at the rate it was
+//             already turning, peaks at about kSwingPeakDegPerS, and lands on
+//             the new target without overshoot. That is about how fast the
+//             aircraft turns, so the gimbal itself moves little in a corner.
+//   roll      the picture is turned about the lens to keep the horizon level
+//             when the aircraft banks. This is done electronically, so it has
+//             no slew limit.
+// This only steers the camera. Targets are still located with the raw
+// estimates below.
 //
 // The simulator makes the pixel from the TRUE pose, and the flight software
 // projects it back with what it BELIEVES: the EKF position and altitude, its
@@ -46,7 +64,7 @@ struct CameraConfig {
     int heightPx = 720;
     double hfovDeg = 30.0;          // horizontal field of view (a zoomed EO camera)
     double rateHz = 5.0;            // frames processed per second
-    double slewDegPerS = 60.0;      // how fast the gimbal can turn, per axis
+    double slewDegPerS = 120.0;     // how fast the gimbal can turn, per axis
     double pixelSigma = 1.5;        // px, detector centroid noise
     double gimbalSigmaDeg = 0.1;    // gimbal encoder noise, per axis
     double minDepressionDeg = 15.0; // ignore sightings flatter than this (ground error explodes)
@@ -54,6 +72,14 @@ struct CameraConfig {
     double cueSigma = 20.0;         // m, per axis: how far a target really is from where it was reported
     double groundAlt = 0.0;         // m, flat ground height (the simulator's terrain)
 };
+
+// Gimbal stabilization time constants, s.
+constexpr double kGimbalAttitudeTau = 2.0;
+constexpr double kGimbalAimTau = 1.0;
+// Peak turn rate of the swing from one target to the next.
+constexpr double kSwingPeakDegPerS = 20.0;
+// Where to look with no target: this far below the horizon, straight ahead.
+constexpr double kIdleDepressionDeg = 45.0;
 
 struct Pixel {
     double u = 0.0, v = 0.0;
@@ -64,8 +90,11 @@ struct Pixel {
 // down positive).
 Quat attitudeQuat(double heading, double gamma, double bank);
 // Camera optical frame to world, for a body attitude and gimbal angles: pan
-// clockwise from the nose (seen from above), tilt down from the horizon.
-Quat cameraQuat(const Quat& body, double pan, double tilt);
+// clockwise from the nose (seen from above), tilt down from the horizon, roll
+// about the lens (the picture's right edge turning toward its bottom edge).
+Quat cameraQuat(const Quat& body, double pan, double tilt, double roll = 0.0);
+// Roll that keeps the horizon level for a body attitude, pan and tilt.
+double levelRoll(const Quat& body, double pan, double tilt);
 // Gimbal angles that point the lens from `from` at `to`, given the body
 // attitude. Tilt is limited to -20..90 deg (the ball can't look up past that).
 void pointGimbal(const Quat& body, const Vec3& from, const Vec3& to, double& pan, double& tilt);

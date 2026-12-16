@@ -100,7 +100,7 @@ const char* kFields =
     "\"gamma\", \"throttle\", \"tgtHeading\", \"tgtAlt\", \"tgtSpeed\", \"wp\", "
     "\"estE\", \"estN\", \"estAlt\", \"sigE\", \"sigN\", \"corr\", \"windE\", \"windN\", "
     "\"trueWindE\", \"trueWindN\", \"mode\", \"gps\", \"link\", \"engine\", \"energy\", "
-    "\"camPan\", \"camTilt\", \"camAim\", \"camSeen\"";
+    "\"camPan\", \"camTilt\", \"camAim\", \"camSeen\", \"camRoll\"";
 
 // Long flights are thinned to at most this many frames per aircraft (every
 // k-th frame, plus the last), so a four-hour replay still loads quickly.
@@ -126,7 +126,8 @@ void writeFrames(std::ostream& out, const std::vector<Frame>& all, bool team, co
             << ',' << f.nav.windE << ',' << f.nav.windN << ',' << f.wind.x << ',' << f.wind.y
             << ',' << static_cast<int>(f.mode) << ',' << (f.gpsOk ? 1 : 0) << ',' << (f.linkOk ? 1 : 0)
             << ',' << (f.engineOk ? 1 : 0) << ',' << std::setprecision(4) << f.energy << std::setprecision(2)
-            << ',' << rad2deg(f.camPan) << ',' << rad2deg(f.camTilt) << ',' << f.camAim << ',' << f.camSeen;
+            << ',' << rad2deg(f.camPan) << ',' << rad2deg(f.camTilt) << ',' << f.camAim << ',' << f.camSeen
+            << ',' << rad2deg(f.camRoll);
         if (team) out << ',' << f.target << ',' << (f.avoiding ? 1 : 0) << ',' << f.heard;
         out << ']' << (i + 1 < frames.size() ? ",\n" : "\n");
     }

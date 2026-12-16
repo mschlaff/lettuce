@@ -32,8 +32,8 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 | **Team of 3** sharing 8 targets | all 8 visited by 2:27, no target visited twice, aircraft never closer than 250 m |
 | Team of 3, **engine failure** on UAV-2 at 0:45 | the other two take over its 3 targets; all 8 visited by 3:23 |
 | Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:18 |
-| **Camera target localization**: 4 targets, really 32 m on average from where they were reported | each located to 1.6 m on average (0.6 m with a calibrated compass) from 50 to 150 sightings |
-| Team of 3, **camera sightings pooled** across aircraft | all 8 targets located, 1.5 m on average |
+| **Camera target localization**: 4 targets, really 32 m on average from where they were reported | each located to 3.3 m on average (0.9 m with a calibrated compass) from 50 to 70 sightings |
+| Team of 3, **camera sightings pooled** across aircraft | all 8 targets located, 3.1 m on average |
 | **Four-way crossing**: 4 aircraft meet in the middle | each aircraft assigned the target across from it: closest approach 186 m with traffic avoidance, **12 m** without |
 
 The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise and every dropped radio message.
@@ -435,25 +435,33 @@ Each aircraft carries a pan/tilt camera ball, like the EO/IR ball on an Altius-6
 
 ```
 ray in the camera     r_c = ((u - cx) / f, (v - cy) / f, 1)              pinhole: f from the 30° field of view
-ray in the world      r_w = q_body · q_pan · q_tilt · q_opt · r_c         rotated by quaternions (Hamilton, ENU)
+ray in the world      r_w = q_body · q_pan · q_tilt · q_opt · q_roll · r_c   rotated by quaternions (Hamilton, ENU)
 ground point          p = pos + t · r_w,   t = (ground - pos.z) / r_w.z
 ```
 
 - **`q_body`**, the attitude quaternion: yaw from the compass heading, pitch from the flight path angle, roll from the bank.
 - **`q_pan`, `q_tilt`**: the gimbal. Pan is clockwise from the nose, tilt is down from the wing plane (-20° to 90°: the ball can't look far above the wings).
 - **`q_opt`**: turns the camera's optical frame (x right, y down, z out of the lens) into the gimbal frame.
+- **`q_roll`**: turns the picture about the lens so the horizon stays level when the aircraft banks. Done electronically, so there is no third motor.
 
 The simulator makes each pixel from the **true** pose: true position and attitude, and the gimbal's real angles. The flight software projects it back with what it **believes**: the EKF's position and altitude, its bias-corrected heading, the noisy bank and pitch readings, the gimbal's encoder readings (0.1° noise) and the detector's centroid (1.5 px noise). So every navigation error becomes a ground error. A pointing error of e radians moves the point by about slant² / height × e, so far, shallow looks are much worse than close, steep ones. The software ignores sightings flatter than 15° below the horizon, and averages the rest weighted by 1 / (slant² / height)², so the close looks count most.
 
-The gimbal points at the cue at first, then at the running estimate once it has 5 sightings, so the target stays near the centre of the picture as the aircraft closes in. It turns at up to 60°/s, like a real camera ball, so it swings smoothly from one target to the next.
+The gimbal points at the cue at first, then at the running estimate once it has 5 sightings, so the target stays near the centre of the picture as the aircraft closes in.
 
-**Staying on a target.** Reaching a waypoint doesn't end the look at its target. The aircraft is right over it then, and the next target is usually too far and too flat to see. So the camera keeps watching the target it has just passed, through the turn and looking back, until the next one can be seen usefully (steeper than 15°, within 3 km), and only then swings over. An earlier version switched at the waypoint, which threw away the best views and left the picture looking at the horizon for most of the next leg. Looking back also sees each target from the other side, so a heading error pushes the sightings in opposite directions and they average out: this alone cut the average error from 4.4 m to 1.6 m.
+**Keeping the picture steady.** At this zoom, 0.1° is 4 pixels, so the 0.3° of noise on each bank and pitch reading is enough to shake the picture if the gimbal follows it. Instead the gimbal is stabilized, and moves at every control step (50 Hz) rather than once per camera frame (5 Hz):
 
-In a team, every aircraft's sightings of a target are pooled.
+- **Attitude:** a rate gyro on the gimbal cancels the aircraft's own motion, and the noisy attitude readings only correct it slowly (2 s time constant). The gyro is modeled as perfect from one step to the next.
+- **Aim:** the line to the target is carried forward with the estimated velocity. GPS fixes and new sightings ease it to its new value (1 s) instead of making it jump.
+
+In gusty wind this cuts the median shake (the second difference of the target's pixel, at 10 Hz) from 52 px to about 1 px, and a test keeps it there. It only steers the camera: targets are still located with the same raw estimates, so the accuracy barely changes.
+
+**Smooth corners.** When a waypoint is reached, the camera goes straight to the next target in one eased swing: it starts at the rate it was already turning, peaks at about 20°/s, and settles on the new target without overshoot. That is close to the aircraft's own turn rate, so in a corner the gimbal pans about 30° and lets the turn do the rest. The picture stays level throughout, and the camera never points backwards. With no target (holding, or returning home) it looks ahead and down.
+
+That is a trade. An earlier version kept watching the target it had just passed, looking back until the next one was in useful range. Seeing a target from both sides makes heading errors cancel, and it located the survey box targets to 1.6 m on average instead of 3.3 m. But the picture whipped round by 180° at every corner.
 
 ### What limits it
 
-Flying the survey box with the default sensors, the four targets were reported 20 to 53 m from where they really were, and were each located to **0.7 to 3.5 m**. The worst is the first target: it's found before the aircraft has made a turn, and the EKF can only tell a compass bias from the wind in turns (see *Navigation*). The 3° bias it hasn't learned yet rotates every line of sight on the way in. With an unbiased compass, the same flight locates all four to within 0.7 m.
+Flying the survey box with the default sensors, the four targets were reported 20 to 53 m from where they really were, and were each located to **1.1 to 7.0 m**. The worst is the first target: it's found before the aircraft has made a turn, and the EKF can only tell a compass bias from the wind in turns (see *Navigation*). The 3° bias it hasn't learned yet rotates every line of sight on the way in. With an unbiased compass, the same flight locates all four to within 1.5 m.
 
 The round trip from pixel to ground and back is exact to 10⁻¹² px for any attitude and gimbal angle (a test checks 2,000 random poses), and with perfect navigation every target is located to within 0.2 m. So the error you see is the navigation's error, which is the point: the camera shows what the EKF's quality is worth on the ground.
 
@@ -569,7 +577,7 @@ Mission files use the `lettuce/mission@1` JSON format. Every section is optional
   "environment": {"gustSigma": 1.5, "gustTau": 3},
   "aircraft": {"massKg": 12.25, "wingSpanM": 2.54, "cd0": 0.04, "energyWh": 1770, "cruiseSpeed": 30},
   "sensors": {"enabled": true, "seed": 1, "gpsHz": 5, "headingBiasDeg": 3},
-  "camera": {"enabled": true, "hfovDeg": 30, "slewDegPerS": 60, "widthPx": 1280, "heightPx": 720, "cueSigma": 20, "pixelSigma": 1.5, "gimbalSigmaDeg": 0.1},
+  "camera": {"enabled": true, "hfovDeg": 30, "slewDegPerS": 120, "widthPx": 1280, "heightPx": 720, "cueSigma": 20, "pixelSigma": 1.5, "gimbalSigmaDeg": 0.1},
   "guidance": {"pathFollowing": true, "loiterRadius": 200},
   "failsafe": {"gpsHoldAfter": 3, "gpsRtlAfter": 30, "linkRtlAfter": 10},
   "faults": [{"type": "gpsLoss", "start": 60, "duration": 20}],

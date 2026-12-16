@@ -24,10 +24,18 @@ Quat attitudeQuat(double heading, double gamma, double bank) {
     return (yaw * pitch * roll).normalized();
 }
 
-Quat cameraQuat(const Quat& body, double pan, double tilt) {
+Quat cameraQuat(const Quat& body, double pan, double tilt, double roll) {
     const Quat qPan = Quat::fromAxisAngle({0, 0, 1}, -pan);   // clockwise seen from above
     const Quat qTilt = Quat::fromAxisAngle({0, 1, 0}, tilt);  // about the left axis: lens down
-    return body * qPan * qTilt * kOpticalToGimbal;
+    const Quat qRoll = Quat::fromAxisAngle({0, 0, 1}, roll);  // about the lens
+    return body * qPan * qTilt * kOpticalToGimbal * qRoll;
+}
+
+double levelRoll(const Quat& body, double pan, double tilt) {
+    const Quat cam = cameraQuat(body, pan, tilt);
+    const Vec3 right = cam.rotate({1.0, 0.0, 0.0});
+    const Vec3 down = cam.rotate({0.0, 1.0, 0.0});
+    return std::atan2(right.z, -down.z);
 }
 
 void pointGimbal(const Quat& body, const Vec3& from, const Vec3& to, double& pan, double& tilt) {

@@ -85,7 +85,7 @@
       attitudeSigmaDeg: 0.3,
     },
     environment: { gustSigma: 0, gustTau: 3 },
-    camera: { enabled: true, widthPx: 1280, heightPx: 720, hfovDeg: 30, rateHz: 5, slewDegPerS: 60, pixelSigma: 1.5, gimbalSigmaDeg: 0.1, minDepressionDeg: 15, maxRange: 3000, cueSigma: 20 },
+    camera: { enabled: true, widthPx: 1280, heightPx: 720, hfovDeg: 30, rateHz: 5, slewDegPerS: 120, pixelSigma: 1.5, gimbalSigmaDeg: 0.1, minDepressionDeg: 15, maxRange: 3000, cueSigma: 20 },
     failsafe: { gpsHoldAfter: 3, gpsRtlAfter: 30, linkRtlAfter: 10, rtlAltitude: 120, glideSpeed: 24, energyReserveS: 300, energyMargin: 1.3 },
     faults: [],
     waypoints: [
@@ -890,8 +890,14 @@
     const roll = qAxisAngle(1, 0, 0, bank);
     return qnormalized(qmul(qmul(yaw, pitch), roll));
   }
-  function cameraQuat(body, pan, tilt) {
-    return qmul(qmul(qmul(body, qAxisAngle(0, 0, 1, -pan)), qAxisAngle(0, 1, 0, tilt)), OPTICAL_TO_GIMBAL);
+  function cameraQuat(body, pan, tilt, roll = 0.0) {
+    return qmul(qmul(qmul(qmul(body, qAxisAngle(0, 0, 1, -pan)), qAxisAngle(0, 1, 0, tilt)), OPTICAL_TO_GIMBAL), qAxisAngle(0, 0, 1, roll));
+  }
+  function levelRoll(body, pan, tilt) {
+    const cam = cameraQuat(body, pan, tilt);
+    const right = qrotate(cam, { x: 1.0, y: 0.0, z: 0.0 });
+    const down = qrotate(cam, { x: 0.0, y: 1.0, z: 0.0 });
+    return Math.atan2(right.z, -down.z);
   }
   function pointGimbal(body, from, to) {
     const d = qrotate(qconj(body), vsub(to, from));
@@ -922,6 +928,9 @@
     return { x: camPos.x + t * r.x, y: camPos.y + t * r.y, z: groundZ };
   }
   const GROUND_ALT = 0.0;
+  // Gimbal stabilization time constants, s (mirrors camera.hpp).
+  const GIMBAL_ATTITUDE_TAU = 2.0, GIMBAL_AIM_TAU = 1.0;
+  const SWING_PEAK_DEG_PER_S = 20.0, IDLE_DEPRESSION_DEG = 45.0;
   function cameraTruth(cues, c, seed) {
     const rng = new Rng((seed ^ 0x7A26E7) | 0);
     return cues.map((q) => {
@@ -947,10 +956,10 @@
   }
   // Where the camera's image corners meet the ground (for drawing the
   // footprint), from a replay frame: compass heading, flight path angle,
-  // bank, pan and tilt in degrees. Corners above the horizon are cut off at
+  // bank, pan, tilt and roll in degrees. Corners above the horizon are cut off at
   // `far` meters.
-  function cameraFootprint(c, pos, headingDeg, gammaDeg, bankDeg, panDeg, tiltDeg, far = 3000) {
-    const cam = cameraQuat(attitudeQuat(deg2rad(headingDeg), deg2rad(gammaDeg), deg2rad(bankDeg)), deg2rad(panDeg), deg2rad(tiltDeg));
+  function cameraFootprint(c, pos, headingDeg, gammaDeg, bankDeg, panDeg, tiltDeg, rollDeg = 0, far = 3000) {
+    const cam = cameraQuat(attitudeQuat(deg2rad(headingDeg), deg2rad(gammaDeg), deg2rad(bankDeg)), deg2rad(panDeg), deg2rad(tiltDeg), deg2rad(rollDeg));
     const corners = [[0, 0], [c.widthPx, 0], [c.widthPx, c.heightPx], [0, c.heightPx]];
     return corners.map(([u, v]) => {
       const r = pixelRay(c, cam, { u, v });
@@ -1064,48 +1073,121 @@
     let xteSumSq = 0.0, xteCount = 0;
     let i = 0;
 
-    // Camera (mirrors Simulation::cameraStep): its own noise stream.
+    // Camera (mirrors Simulation::chooseAim, stepGimbal and detectTargets): its own noise stream.
     const cc = m.camera;
     let cues = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
     let truth = cameraTruth(cues, cc, sc.seed);
     let tracks = cues.map(newTrack);
     const cameraRng = new Rng((sc.seed ^ 0x51ED270B) | 0);
     const cameraEvery = Math.max(1, Math.round(1.0 / (controlDt * cc.rateHz)));
-    const cam = { pan: 0.0, tilt: deg2rad(90.0), aim: -1, seen: 0 };
+    const cam = { pan: 0.0, tilt: 0.0, roll: 0.0, aim: -1, seen: 0 };
     let lastAim = -1;
-    function cameraStep(est) {
-      let next = -1;
+    // Gimbal stabilization (mirrors Simulation::stepGimbal).
+    let gimbalReady = false, heldAim = -1;
+    let gyroPrev = null, gimbalAtt = null, aimRel = null;
+    const los = { az: 0.0, el: 0.0, azRate: 0.0, elRate: 0.0 };
+    const swing = { t: 0.0, len: 0.0, az: 0.0, el: 0.0, azRate: 0.0, elRate: 0.0 };
+    const aimPoint = (j) => {
+      const tr = tracks[j], cue = cues[j];
+      return tr.sightings >= 5 ? { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: GROUND_ALT } : { x: cue.x, y: cue.y, z: GROUND_ALT };
+    };
+    function chooseAim() {
+      let aim = -1;
       const wi = nav.index;
       if (nav.mode === MODE.Mission && wi < nav.wps.length) {
         const task = nav.wps[wi].task;
-        next = task >= 0 ? task : wi;
-        if (next >= cues.length) next = -1;
+        aim = task >= 0 ? task : wi;
+        if (aim >= cues.length) aim = -1;
       }
+      lastAim = aim;
+    }
+    function stepGimbal(est) {
+      const first = !gimbalReady;
+      let turned = 0.0;
+      if (first) {
+        gimbalAtt = { heading: est.heading, gamma: est.gamma, bank: est.bank };
+        gimbalReady = true;
+      } else {
+        const k = controlDt / GIMBAL_ATTITUDE_TAU;
+        turned = wrapPi(s.heading - gyroPrev.heading);
+        gimbalAtt.heading = wrapPi(gimbalAtt.heading + turned);
+        gimbalAtt.gamma += s.gamma - gyroPrev.gamma;
+        gimbalAtt.bank += s.bank - gyroPrev.bank;
+        gimbalAtt.heading = wrapPi(gimbalAtt.heading + k * wrapPi(est.heading - gimbalAtt.heading));
+        gimbalAtt.gamma += k * (est.gamma - gimbalAtt.gamma);
+        gimbalAtt.bank += k * (est.bank - gimbalAtt.bank);
+      }
+      gyroPrev = { heading: s.heading, gamma: s.gamma, bank: s.bank };
+
+      let az = gimbalAtt.heading, el = deg2rad(IDLE_DEPRESSION_DEG);
+      let azRate = turned / controlDt, elRate = 0.0;
+      if (lastAim >= 0) {
+        const rel = vsub(aimPoint(lastAim), est);
+        const move = { x: est.velE * controlDt, y: est.velN * controlDt, z: est.airspeed * Math.sin(est.gamma) * controlDt };
+        if (first || lastAim !== heldAim) {
+          aimRel = rel;
+        } else {
+          const k = controlDt / GIMBAL_AIM_TAU;
+          aimRel = vsub(aimRel, move);
+          aimRel = { x: aimRel.x + (rel.x - aimRel.x) * k, y: aimRel.y + (rel.y - aimRel.y) * k, z: aimRel.z + (rel.z - aimRel.z) * k };
+        }
+        const was = { x: aimRel.x + move.x, y: aimRel.y + move.y, z: aimRel.z + move.z };
+        az = Math.atan2(aimRel.x, aimRel.y);
+        el = Math.atan2(-aimRel.z, Math.hypot(aimRel.x, aimRel.y));
+        azRate = wrapPi(az - Math.atan2(was.x, was.y)) / controlDt;
+        elRate = (el - Math.atan2(-was.z, Math.hypot(was.x, was.y))) / controlDt;
+      }
+
+      // A new target: ease over to it (a quintic, see sim.cpp).
+      if (!first && lastAim !== heldAim) {
+        swing.az = wrapPi(los.az - az);
+        swing.el = los.el - el;
+        swing.azRate = los.azRate - azRate;
+        swing.elRate = los.elRate - elRate;
+        swing.t = 0.0;
+        swing.len = Math.max(1.0, 1.875 * Math.hypot(swing.az, swing.el) / deg2rad(SWING_PEAK_DEG_PER_S));
+      }
+      heldAim = lastAim;
+      if (swing.t < swing.len) {
+        const x = swing.t / swing.len;
+        const hold = 1.0 - x * x * x * (10.0 - 15.0 * x + 6.0 * x * x);
+        const carry = swing.len * (x - x * x * x * (6.0 - 8.0 * x + 3.0 * x * x));
+        az = wrapPi(az + swing.az * hold + swing.azRate * carry);
+        el = el + swing.el * hold + swing.elRate * carry;
+        swing.t += controlDt;
+      }
+      if (!first) {
+        los.azRate = wrapPi(az - los.az) / controlDt;
+        los.elRate = (el - los.el) / controlDt;
+      }
+      los.az = az;
+      los.el = el;
+
+      const body = attitudeQuat(gimbalAtt.heading, gimbalAtt.gamma, gimbalAtt.bank);
+      const dir = { x: Math.cos(el) * Math.sin(az), y: Math.cos(el) * Math.cos(az), z: -Math.sin(el) };
+      const { pan: panCmd, tilt: tiltCmd } = pointGimbal(body, { x: 0.0, y: 0.0, z: 0.0 }, dir);
+      if (first) {
+        cam.pan = panCmd;
+        cam.tilt = tiltCmd;
+        cam.roll = levelRoll(body, cam.pan, cam.tilt);
+        return;
+      }
+      const maxStep = deg2rad(cc.slewDegPerS) * controlDt;
+      cam.pan = wrapPi(cam.pan + clamp(wrapPi(panCmd - cam.pan), -maxStep, maxStep));
+      cam.tilt = cam.tilt + clamp(tiltCmd - cam.tilt, -maxStep, maxStep);
+      cam.roll = levelRoll(body, cam.pan, cam.tilt);
+    }
+    function detectTargets(est) {
       const minSin = Math.sin(deg2rad(cc.minDepressionDeg));
       const height = est.z - GROUND_ALT;
-      const aimPoint = (j) => {
-        const tr = tracks[j], cue = cues[j];
-        return tr.sightings >= 5 ? { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: GROUND_ALT } : { x: cue.x, y: cue.y, z: GROUND_ALT };
-      };
-      const visible = (j) => {
-        const at = aimPoint(j);
-        const slant = Math.hypot(Math.hypot(at.x - est.x, at.y - est.y), height);
-        return height > 0.0 && height >= slant * minSin && slant <= cc.maxRange;
-      };
-      let aim = next;
-      if ((next < 0 || !visible(next)) && lastAim >= 0 && lastAim !== next && visible(lastAim)) aim = lastAim;
-      lastAim = aim;
       const bodyEst = attitudeQuat(est.heading, est.gamma, est.bank);
-      let panCmd = 0.0, tiltCmd = deg2rad(90.0);
-      if (aim >= 0) ({ pan: panCmd, tilt: tiltCmd } = pointGimbal(bodyEst, { x: est.x, y: est.y, z: est.z }, aimPoint(aim)));
-      const maxStep = deg2rad(cc.slewDegPerS) * controlDt * cameraEvery;
-      const pan = wrapPi(cam.pan + clamp(wrapPi(panCmd - cam.pan), -maxStep, maxStep));
-      const tilt = cam.tilt + clamp(tiltCmd - cam.tilt, -maxStep, maxStep);
+      const pan = cam.pan, tilt = cam.tilt;
       const gs = deg2rad(cc.gimbalSigmaDeg);
       const panRead = pan + gs * cameraRng.gaussian();
       const tiltRead = tilt + gs * cameraRng.gaussian();
-      const camTrue = cameraQuat(attitudeQuat(s.heading, s.gamma, s.bank), pan, tilt);
-      const camEst = cameraQuat(bodyEst, panRead, tiltRead);
+      const rollRead = cam.roll + gs * cameraRng.gaussian();
+      const camTrue = cameraQuat(attitudeQuat(s.heading, s.gamma, s.bank), pan, tilt, cam.roll);
+      const camEst = cameraQuat(bodyEst, panRead, tiltRead, rollRead);
       const estPos = { x: est.x, y: est.y, z: est.z };
       let seen = 0;
       for (let j = 0; j < truth.length; ++j) {
@@ -1127,7 +1209,7 @@
         tr.sumW += w; tr.sumE += w * g.x; tr.sumN += w * g.y; ++tr.sightings;
         ++seen;
       }
-      cam.pan = pan; cam.tilt = tilt; cam.aim = aim; cam.seen = seen;
+      cam.aim = lastAim; cam.seen = seen;
     }
 
     const flight = {
@@ -1180,8 +1262,13 @@
           time: t, state: s, nav: est, wind, targets, wp: nav.index, mode: nav.mode,
           gpsOk: !gpsLost, linkOk: !linkLost, engineOk: !engineFailed && !outOfEnergy, inputs: u, energy: energyJ / capacityJ,
         });
-        if (cc.enabled && k % cameraEvery === 0) cameraStep(est);
-        Object.assign(f, { camPan: cam.pan, camTilt: cam.tilt, camAim: cam.aim, camSeen: cam.seen });
+        if (cc.enabled) {
+          const due = k % cameraEvery === 0;
+          if (due) chooseAim();
+          stepGimbal(est);
+          if (due) detectTargets(est);
+        }
+        Object.assign(f, { camPan: cam.pan, camTilt: cam.tilt, camAim: cam.aim, camSeen: cam.seen, camRoll: cam.roll });
 
         if (nav.outcome !== "running") {
           result.time = t;
@@ -1275,7 +1362,7 @@
   }
   const REPLAY_FIELDS = ["t", "e", "n", "alt", "speed", "heading", "bank", "gamma", "throttle", "tgtHeading", "tgtAlt", "tgtSpeed", "wp",
     "estE", "estN", "estAlt", "sigE", "sigN", "corr", "windE", "windN", "trueWindE", "trueWindN", "mode", "gps", "link", "engine", "energy",
-    "camPan", "camTilt", "camAim", "camSeen"];
+    "camPan", "camTilt", "camAim", "camSeen", "camRoll"];
 
   // Recorder (mirrors ReplayRecorder): frames downsampled to `rateHz`.
   function makeRecorder(rateHz, team) {
@@ -1292,7 +1379,7 @@
             r2(rad2deg(tg.heading)), r2(tg.altitude), r2(tg.airspeed), f.wp,
             r2(nv.x), r2(nv.y), r2(nv.z), r2(nv.sigE), r2(nv.sigN), r3(nv.corrEN), r2(nv.windE), r2(nv.windN),
             r2(f.wind[0]), r2(f.wind[1]), f.mode, f.gpsOk ? 1 : 0, f.linkOk ? 1 : 0, f.engineOk ? 1 : 0, r4(f.energy),
-            r2(rad2deg(f.camPan)), r2(rad2deg(f.camTilt)), f.camAim, f.camSeen];
+            r2(rad2deg(f.camPan)), r2(rad2deg(f.camTilt)), f.camAim, f.camSeen, r2(rad2deg(f.camRoll))];
           if (team) row.push(f.target, f.avoid ? 1 : 0, f.heard);
           frames.push(row);
           nextSample += period;

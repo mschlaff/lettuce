@@ -81,56 +81,138 @@ void Simulation::begin(std::ostream* csv) {
     cameraRng_ = Rng(sc.seed ^ 0x51ED270Bu);
     cameraEvery_ = std::max(1L, std::lround(1.0 / (controlDt_ * cfg_.camera.rateHz)));
     lastAim_ = -1;
+    heldAim_ = -1;
+    gimbalReady_ = false;
     gimbalPan_ = 0.0;
-    gimbalTilt_ = deg2rad(90.0);
-    f_.camTilt = gimbalTilt_;
+    gimbalTilt_ = gimbalRoll_ = 0.0;
+    losAz_ = losEl_ = losAzRate_ = losElRate_ = 0.0;
+    swingT_ = swingLen_ = 0.0;
 }
 
-// One camera frame. The gimbal turns toward its aim (see camera.hpp: the
-// target being flown to, or the last one while that can still be seen), at
-// the best estimate once there are a few sightings, otherwise at the cue,
-// from where the flight software believes the aircraft is. Every target in the
-// image (seen from the TRUE pose) gives a noisy pixel, which is projected
-// back to the ground with the BELIEVED pose: see camera.hpp.
-void Simulation::cameraStep(const NavState& nav, Frame& f) {
-    const CameraConfig& cc = cfg_.camera;
-    int next = -1;
+// Where to point for a target: the best estimate once there are a few
+// sightings, otherwise the cue.
+Vec3 Simulation::aimPoint(int target) const {
+    const TargetTrack& tr = tracks_[static_cast<std::size_t>(target)];
+    const Vec3& cue = cues_[static_cast<std::size_t>(target)];
+    const double ground = cfg_.camera.groundAlt;
+    return tr.sightings >= 5 ? Vec3{tr.e(), tr.n(), ground} : Vec3{cue.x, cue.y, ground};
+}
+
+// Once per camera frame: the target being flown to, or -1.
+void Simulation::chooseAim() {
+    int aim = -1;
     const std::size_t wi = nav_.currentIndex();
     if (nav_.mode() == FlightMode::Mission && wi < nav_.waypoints().size()) {
         const int task = nav_.waypoints()[wi].task;
-        next = task >= 0 ? task : static_cast<int>(wi);
-        if (next >= static_cast<int>(cues_.size())) next = -1;
+        aim = task >= 0 ? task : static_cast<int>(wi);
+        if (aim >= static_cast<int>(cues_.size())) aim = -1;
     }
-    const double minSin = std::sin(deg2rad(cc.minDepressionDeg));
-    const double height = nav.pos.z - cc.groundAlt;
-    auto aimPoint = [&](int i) {
-        const TargetTrack& tr = tracks_[static_cast<std::size_t>(i)];
-        const Vec3& cue = cues_[static_cast<std::size_t>(i)];
-        return tr.sightings >= 5 ? Vec3{tr.e(), tr.n(), cc.groundAlt} : Vec3{cue.x, cue.y, cc.groundAlt};
-    };
-    auto visible = [&](int i) {
-        const Vec3 at = aimPoint(i);
-        const double slant = std::hypot(std::hypot(at.x - nav.pos.x, at.y - nav.pos.y), height);
-        return height > 0.0 && height >= slant * minSin && slant <= cc.maxRange;
-    };
-    int aim = next;
-    if ((next < 0 || !visible(next)) && lastAim_ >= 0 && lastAim_ != next && visible(lastAim_)) aim = lastAim_;
     lastAim_ = aim;
-    const Quat bodyEst = attitudeQuat(nav.heading, nav.gamma, nav.bank);
-    double panCmd = 0.0, tiltCmd = deg2rad(90.0);  // nothing to look at: straight down
-    if (aim >= 0) pointGimbal(bodyEst, nav.pos, aimPoint(aim), panCmd, tiltCmd);
-    // The gimbal turns toward the command at its slew rate; its encoders
-    // read the angles it is at, with noise.
-    const double maxStep = deg2rad(cc.slewDegPerS) * controlDt_ * static_cast<double>(cameraEvery_);
+}
+
+// Every control step: turn the gimbal toward its aim, stabilized (see
+// camera.hpp). The truth is only read for its change since the last step,
+// which is what a rate gyro on the gimbal measures.
+void Simulation::stepGimbal(const NavState& nav) {
+    const AircraftState& s = ac_.state();
+    const bool first = !gimbalReady_;
+    double turned = 0.0;  // heading change since the last step, from the gyro
+    if (first) {
+        gimbalHeading_ = nav.heading;
+        gimbalGamma_ = nav.gamma;
+        gimbalBank_ = nav.bank;
+        gimbalReady_ = true;
+    } else {
+        const double k = controlDt_ / kGimbalAttitudeTau;
+        turned = wrapPi(s.heading - gyroPrev_.heading);
+        gimbalHeading_ = wrapPi(gimbalHeading_ + turned);
+        gimbalGamma_ += s.gamma - gyroPrev_.gamma;
+        gimbalBank_ += s.bank - gyroPrev_.bank;
+        gimbalHeading_ = wrapPi(gimbalHeading_ + k * wrapPi(nav.heading - gimbalHeading_));
+        gimbalGamma_ += k * (nav.gamma - gimbalGamma_);
+        gimbalBank_ += k * (nav.bank - gimbalBank_);
+    }
+    gyroPrev_ = s;
+
+    // Where the line of sight should be (world azimuth and depression), and
+    // how fast that is moving.
+    double az = gimbalHeading_, el = deg2rad(kIdleDepressionDeg);
+    double azRate = turned / controlDt_, elRate = 0.0;
+    if (lastAim_ >= 0) {
+        const Vec3 rel = aimPoint(lastAim_) - nav.pos;
+        const Vec3 move = Vec3{nav.velE, nav.velN, nav.airspeed * std::sin(nav.gamma)} * controlDt_;
+        if (first || lastAim_ != heldAim_) {
+            aimRel_ = rel;
+        } else {
+            aimRel_ = aimRel_ - move;
+            aimRel_ = aimRel_ + (rel - aimRel_) * (controlDt_ / kGimbalAimTau);
+        }
+        const Vec3 was = aimRel_ + move;
+        az = std::atan2(aimRel_.x, aimRel_.y);
+        el = std::atan2(-aimRel_.z, aimRel_.normXY());
+        azRate = wrapPi(az - std::atan2(was.x, was.y)) / controlDt_;
+        elRate = (el - std::atan2(-was.z, was.normXY())) / controlDt_;
+    }
+
+    // A new target: ease over to it. The swing is a quintic from the old line
+    // and its rate to the new one, with no jump in speed or acceleration.
+    if (!first && lastAim_ != heldAim_) {
+        swingAz_ = wrapPi(losAz_ - az);
+        swingEl_ = losEl_ - el;
+        swingAzRate_ = losAzRate_ - azRate;
+        swingElRate_ = losElRate_ - elRate;
+        swingT_ = 0.0;
+        swingLen_ = std::max(1.0, 1.875 * std::hypot(swingAz_, swingEl_) / deg2rad(kSwingPeakDegPerS));
+    }
+    heldAim_ = lastAim_;
+    if (swingT_ < swingLen_) {
+        const double x = swingT_ / swingLen_;
+        const double hold = 1.0 - x * x * x * (10.0 - 15.0 * x + 6.0 * x * x);
+        const double carry = swingLen_ * (x - x * x * x * (6.0 - 8.0 * x + 3.0 * x * x));
+        az = wrapPi(az + swingAz_ * hold + swingAzRate_ * carry);
+        el = el + swingEl_ * hold + swingElRate_ * carry;
+        swingT_ += controlDt_;
+    }
+    if (!first) {
+        losAzRate_ = wrapPi(az - losAz_) / controlDt_;
+        losElRate_ = (el - losEl_) / controlDt_;
+    }
+    losAz_ = az;
+    losEl_ = el;
+
+    const Quat body = attitudeQuat(gimbalHeading_, gimbalGamma_, gimbalBank_);
+    const Vec3 los{std::cos(el) * std::sin(az), std::cos(el) * std::cos(az), -std::sin(el)};
+    double panCmd = 0.0, tiltCmd = 0.0;
+    pointGimbal(body, Vec3{}, los, panCmd, tiltCmd);
+    if (first) {  // starts out already on its first target
+        gimbalPan_ = panCmd;
+        gimbalTilt_ = tiltCmd;
+        gimbalRoll_ = levelRoll(body, gimbalPan_, gimbalTilt_);
+        return;
+    }
+    const double maxStep = deg2rad(cfg_.camera.slewDegPerS) * controlDt_;
     gimbalPan_ = wrapPi(gimbalPan_ + clamp(wrapPi(panCmd - gimbalPan_), -maxStep, maxStep));
     gimbalTilt_ = gimbalTilt_ + clamp(tiltCmd - gimbalTilt_, -maxStep, maxStep);
+    gimbalRoll_ = levelRoll(body, gimbalPan_, gimbalTilt_);
+}
+
+// Once per camera frame: every target in the image (seen from the TRUE pose)
+// gives a noisy pixel, which is projected back to the ground with the
+// BELIEVED pose and the noisy gimbal encoders: see camera.hpp. Returns how
+// many targets were located.
+int Simulation::detectTargets(const NavState& nav) {
+    const CameraConfig& cc = cfg_.camera;
+    const double minSin = std::sin(deg2rad(cc.minDepressionDeg));
+    const double height = nav.pos.z - cc.groundAlt;
+    const Quat bodyEst = attitudeQuat(nav.heading, nav.gamma, nav.bank);
     const double pan = gimbalPan_, tilt = gimbalTilt_;
     const double gs = deg2rad(cc.gimbalSigmaDeg);
     const double panRead = pan + gs * cameraRng_.gaussian();
     const double tiltRead = tilt + gs * cameraRng_.gaussian();
+    const double rollRead = gimbalRoll_ + gs * cameraRng_.gaussian();
     const AircraftState& s = ac_.state();
-    const Quat camTrue = cameraQuat(ac_.attitude(), pan, tilt);
-    const Quat camEst = cameraQuat(bodyEst, panRead, tiltRead);
+    const Quat camTrue = cameraQuat(ac_.attitude(), pan, tilt, gimbalRoll_);
+    const Quat camEst = cameraQuat(bodyEst, panRead, tiltRead, rollRead);
     int seen = 0;
     for (std::size_t i = 0; i < truth_.size(); ++i) {
         Pixel px;
@@ -149,10 +231,7 @@ void Simulation::cameraStep(const NavState& nav, Frame& f) {
         tracks_[i].add(g.x, g.y, 1.0 / (sigma * sigma));
         ++seen;
     }
-    f.camPan = pan;
-    f.camTilt = tilt;
-    f.camAim = aim;
-    f.camSeen = seen;
+    return seen;
 }
 
 bool Simulation::step() {
@@ -223,7 +302,16 @@ bool Simulation::step() {
         f.linkOk = !linkLost_;
         f.engineOk = !engineFailed_ && !outOfEnergy_;
         f.energy = energyJ_ / capacityJ_;
-        if (cfg_.camera.enabled && k % cameraEvery_ == 0) cameraStep(nav, f);
+        if (cfg_.camera.enabled) {
+            const bool due = k % cameraEvery_ == 0;
+            if (due) chooseAim();
+            stepGimbal(nav);
+            if (due) f.camSeen = detectTargets(nav);
+            f.camPan = gimbalPan_;
+            f.camTilt = gimbalTilt_;
+            f.camRoll = gimbalRoll_;
+            f.camAim = lastAim_;
+        }
 
         if (nav_.done()) {
             r_.time = t;
