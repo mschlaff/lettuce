@@ -66,6 +66,8 @@ done
 i=$((i + 1))
 "$BIN" --mission "$(dirname "$0")/../examples/crowded-team.json" --replay "$DIR/crowd.json" > /dev/null || [ $? -eq 2 ]
 node "$(dirname "$0")/team_parity.js" "$(dirname "$0")/../examples/crowded-team.json" "$DIR/crowd.json" || failed=$((failed + 1))
+"$BIN" --mission "$(dirname "$0")/../examples/out-of-range-team.json" --replay "$DIR/oor.json" > /dev/null || [ $? -eq 2 ]
+node "$(dirname "$0")/team_parity.js" "$(dirname "$0")/../examples/out-of-range-team.json" "$DIR/oor.json" || failed=$((failed + 1))
 
 # A two-hour, 200 km flight: long-range energy use and replay thinning.
 "$BIN" --mission "$(dirname "$0")/../examples/long-range.json" --replay "$DIR/long.json" > /dev/null

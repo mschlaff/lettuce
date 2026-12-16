@@ -1,0 +1,167 @@
+{
+  "format": "lettuce/mission@1",
+  "name": "Out of range: short radio, far apart",
+  "origin": {
+    "lat": 34.921944,
+    "lon": -117.8275,
+    "name": "Rogers Dry Lake, California"
+  },
+  "start": {
+    "e": 0,
+    "n": 0,
+    "alt": 100,
+    "headingDeg": 0,
+    "speed": 30
+  },
+  "wind": {
+    "speed": 0,
+    "fromDeg": 0
+  },
+  "aircraft": {
+    "massKg": 12.25,
+    "wingSpanM": 2.54,
+    "wingAreaM2": 0.33,
+    "cd0": 0.04,
+    "oswald": 0.75,
+    "maxThrustN": 28,
+    "tauBank": 0.5,
+    "tauGamma": 1,
+    "maxBankDeg": 35,
+    "maxGammaDeg": 8,
+    "minAirspeed": 21,
+    "cruiseSpeed": 30,
+    "energyWh": 1770,
+    "propEfficiency": 0.55,
+    "avionicsW": 15
+  },
+  "autopilot": {
+    "heading": {
+      "kp": 1.2,
+      "ki": 0,
+      "kd": 0
+    },
+    "altitude": {
+      "kp": 0.012,
+      "ki": 0.001,
+      "kd": 0
+    },
+    "airspeed": {
+      "kp": 0.08,
+      "ki": 0.04,
+      "kd": 0
+    },
+    "throttleFeedForward": true
+  },
+  "sim": {
+    "integrator": "RK4",
+    "physicsHz": 100,
+    "controlDivider": 2,
+    "acceptanceRadius": 60
+  },
+  "guidance": {
+    "pathFollowing": true,
+    "pathGain": 0.015,
+    "approachDeg": 60,
+    "loiterRadius": 200
+  },
+  "sensors": {
+    "enabled": true,
+    "seed": 1,
+    "gpsHz": 5,
+    "gpsPosSigma": 1.5,
+    "gpsAltSigma": 3,
+    "gpsVelSigma": 0.15,
+    "headingSigmaDeg": 1,
+    "headingBiasDeg": 3,
+    "airspeedSigma": 0.4,
+    "baroSigma": 0.5,
+    "baroBias": 4,
+    "attitudeSigmaDeg": 0.3
+  },
+  "environment": {
+    "gustSigma": 0,
+    "gustTau": 3
+  },
+  "failsafe": {
+    "gpsHoldAfter": 3,
+    "gpsRtlAfter": 30,
+    "linkRtlAfter": 10,
+    "rtlAltitude": 120,
+    "glideSpeed": 24,
+    "energyReserveS": 300,
+    "energyMargin": 1.3
+  },
+  "faults": [],
+  "waypoints": [
+    {
+      "e": -4000,
+      "n": 2000,
+      "alt": 120,
+      "speed": 30
+    },
+    {
+      "e": -2500,
+      "n": 3500,
+      "alt": 120,
+      "speed": 30
+    },
+    {
+      "e": -4500,
+      "n": 4000,
+      "alt": 120,
+      "speed": 30
+    },
+    {
+      "e": 4000,
+      "n": 2000,
+      "alt": 120,
+      "speed": 30
+    },
+    {
+      "e": 2500,
+      "n": 3500,
+      "alt": 120,
+      "speed": 30
+    },
+    {
+      "e": 4500,
+      "n": 4000,
+      "alt": 120,
+      "speed": 30
+    }
+  ],
+  "team": {
+    "vehicles": [
+      {
+        "name": "UAV-1",
+        "e": -3000,
+        "n": 0,
+        "alt": 100,
+        "headingDeg": 0,
+        "speed": 30
+      },
+      {
+        "name": "UAV-2",
+        "e": 3000,
+        "n": 0,
+        "alt": 100,
+        "headingDeg": 0,
+        "speed": 30
+      }
+    ],
+    "comms": {
+      "rateHz": 2,
+      "range": 2500,
+      "dropRate": 0.1,
+      "lostAfter": 5
+    },
+    "separation": {
+      "enabled": true,
+      "minDistance": 120,
+      "verticalBuffer": 30,
+      "lookahead": 30,
+      "turnDeg": 45
+    },
+    "reallocateAfter": 2
+  }
+}

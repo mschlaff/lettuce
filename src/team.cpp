@@ -39,8 +39,23 @@ struct Peer {
     bool available = true;   // still working on targets
     bool airborne = true;
     std::vector<int> plan;
-    bool active = true;      // as last logged
+    // When it should have finished its whole plan, worked out from its last
+    // message. Until then a silent teammate's targets stay its own.
+    double planDue = 0.0;
+    bool active = true;      // heard recently and still working on targets (can bid in auctions)
+    bool silentLogged = false, stoppedLogged = false;
 };
+
+// A teammate that goes quiet because it may have flown out of radio range is
+// assumed to carry on with its last plan. Its targets are only re-auctioned
+// once it is well overdue for finishing that plan: kOverdueFactor times the
+// time the whole plan needs at cruise speed, plus kOverdueGraceS. (It may
+// well have finished and simply be out of range: then the others go and check
+// its targets, and stop as soon as they hear from it.) A teammate that goes
+// quiet while it must still be within range has a radio problem, and its own
+// lost-link failsafe will send it home, so its targets are shared out at once.
+constexpr double kOverdueFactor = 1.5;
+constexpr double kOverdueGraceS = 60.0;
 
 struct Message {
     Vec3 pos;
@@ -212,6 +227,21 @@ TeamResult TeamSimulation::run() {
         }
         return d;
     };
+    const double cruise = m.aircraft.cruiseSpeed;
+    auto setDue = [&](Peer& p, double t) {
+        const double planLen = p.plan.empty() ? 0.0 : arrival(p.pos, p.plan, p.plan.back());
+        p.planDue = t + kOverdueFactor * planLen / cruise + kOverdueGraceS;
+    };
+    // Does teammate p still hold this target? Yes if it's working and has it in
+    // its plan, and either we've heard from it lately, or it may just be out of
+    // range and isn't overdue yet.
+    auto holds = [&](const Peer& p, int task, double t, const Vec3& me) {
+        if (!p.available || !contains(p.plan, task)) return false;
+        const double age = t - p.heard;
+        if (age <= cc.lostAfter) return true;
+        const bool surelyInRange = dist2(me, p.pos) + cruise * age < cc.range;
+        return !surelyInRange && t <= p.planDue;
+    };
     auto predicted = [](const Peer& p, double t) {
         const double age = t - p.heard;
         return Vec3{p.pos.x + p.velE * age, p.pos.y + p.velN * age, p.pos.z + p.velU * age};
@@ -233,6 +263,7 @@ TeamResult TeamSimulation::run() {
                 p.velE = b.homeSpeed * std::sin(h);
                 p.velN = b.homeSpeed * std::cos(h);
                 p.plan = b.plan;
+                setDue(p, 0.0);
             }
         }
     }
@@ -256,21 +287,24 @@ TeamResult TeamSimulation::run() {
             navigator.setStandBy(!allDone, a->home.z + (sep.verticalBuffer + 10.0) * a->id);
             if (!a->available()) return;
 
-            // Teammates: still working on targets?
+            // Teammates: in contact, and still working on targets?
             for (int j = 0; j < n; ++j) {
                 if (j == a->id) continue;
                 Peer& p = a->peers[static_cast<std::size_t>(j)];
+                const std::string& who = agents[static_cast<std::size_t>(j)].name;
                 const bool silent = t - p.heard > cc.lostAfter;
-                const bool act = p.available && !silent;
-                if (act != p.active) {
-                    const std::string& who = agents[static_cast<std::size_t>(j)].name;
-                    if (act || silent || p.airborne) {
-                        events.push_back({t, "team", act ? "Back in contact with " + who
-                                                         : silent ? "Lost contact with " + who
-                                                                  : who + " has stopped working on targets"});
-                    }
-                    p.active = act;
+                if (silent != p.silentLogged && (p.available || !silent)) {
+                    const bool inRange = dist2(nav.pos, p.pos) + cruise * (t - p.heard) < cc.range;
+                    events.push_back({t, "team", !silent ? "Back in contact with " + who
+                                                 : inRange ? "Lost contact with " + who + " within radio range: its radio may have failed"
+                                                           : "Lost contact with " + who + ": assuming it carries on with its plan"});
+                    p.silentLogged = silent;
                 }
+                if (!silent && !p.available && !p.stoppedLogged && p.airborne) {
+                    events.push_back({t, "team", who + " has stopped working on targets"});
+                }
+                if (!silent) p.stoppedLogged = !p.available;
+                p.active = p.available && !silent;
             }
 
             bool changed = false;
@@ -291,7 +325,7 @@ TeamResult TeamSimulation::run() {
                 bool drop = false;
                 for (int j = 0; j < n && !drop; ++j) {
                     const Peer& p = a->peers[static_cast<std::size_t>(j)];
-                    if (j == a->id || !p.active || !contains(p.plan, task)) continue;
+                    if (j == a->id || !holds(p, task, t, nav.pos)) continue;
                     const double theirs = arrival(predicted(p, t), p.plan, task);
                     if (theirs < mine || (theirs == mine && j < a->id)) drop = true;
                 }
@@ -312,7 +346,7 @@ TeamResult TeamSimulation::run() {
                 bool covered = a->done[ti] || contains(a->plan, task);
                 for (int j = 0; j < n && !covered; ++j) {
                     const Peer& p = a->peers[static_cast<std::size_t>(j)];
-                    covered = j != a->id && p.active && contains(p.plan, task);
+                    covered = j != a->id && holds(p, task, t, nav.pos);
                 }
                 if (covered) {
                     a->orphanSince[ti] = -1.0;
@@ -352,7 +386,20 @@ TeamResult TeamSimulation::run() {
             if (!taken.empty()) {
                 std::sort(taken.begin(), taken.end());
                 res.reallocations += static_cast<int>(taken.size());
-                events.push_back({t, "team", "Taking over " + listTargets(taken)});
+                // Targets of a teammate we've lost touch with may already be done: say so.
+                std::vector<int> check, takeOver;
+                for (int task : taken) {
+                    bool silentOwner = false;
+                    for (int j = 0; j < n && !silentOwner; ++j) {
+                        const Peer& p = a->peers[static_cast<std::size_t>(j)];
+                        silentOwner = j != a->id && p.available && t - p.heard > cc.lostAfter && contains(p.plan, task);
+                    }
+                    (silentOwner ? check : takeOver).push_back(task);
+                }
+                if (!takeOver.empty()) events.push_back({t, "team", "Taking over " + listTargets(takeOver)});
+                if (!check.empty()) {
+                    events.push_back({t, "team", "No word for too long from the teammate flying " + listTargets(check) + ": going to check"});
+                }
                 changed = true;
             }
 
@@ -535,6 +582,7 @@ TeamResult TeamSimulation::run() {
                     p.available = msg.available;
                     p.airborne = msg.airborne;
                     p.plan = msg.plan;
+                    setDue(p, t);
                     for (std::size_t ti = 0; ti < msg.done.size(); ++ti) {
                         if (msg.done[ti]) dst.done[ti] = 1;
                     }

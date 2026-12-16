@@ -429,14 +429,21 @@ With two or more aircraft, a mission's waypoints become targets for the team to 
 
 ### Radio
 
-Each aircraft broadcasts its estimated position and velocity, what it is doing, its current plan and the targets it knows are done, twice a second. Each message to each teammate is lost at random (`dropRate`), beyond radio range, or when either aircraft's radio has failed (a lost-link fault). A teammate that goes quiet for 5 s counts as gone.
+Each aircraft broadcasts its estimated position and velocity, what it is doing, its current plan and the targets it knows are done, twice a second. Each message to each teammate is lost at random (`dropRate`), beyond radio range (20 km by default), or when either aircraft's radio has failed (a lost-link fault).
+
+**When a teammate goes quiet** for 5 s, what that means depends on where it could be:
+
+- **It might have flown out of range.** It's assumed to carry on with its last plan, and its targets stay its own. Nobody heads for them unless it's well overdue for finishing that plan (1.5 times the time the plan needs at cruise, plus a minute). Even then it may simply have finished out of range, so the others **go to check** its targets, and stop as soon as they hear from it.
+- **It must still be in range,** given where it was last heard and how fast it can fly. Then its radio has probably failed (and its lost-link failsafe will send it home), so its targets are shared out straight away.
 
 ### Sharing the targets
 
 - **At launch,** every aircraft runs the same auction on the same information, so they agree without talking. Targets go out one at a time, each to the aircraft that can add it with the **shortest resulting route**, including the trip home. That keeps the workload even and keeps routes from crossing.
-- **When an aircraft drops out** (goes quiet, turns for home or starts gliding), its targets are no longer covered. After 2 s, the remaining aircraft re-auction them among themselves. Each one runs the same auction and takes only what it wins.
+- **When an aircraft drops out** (says it's turning for home or gliding, or its radio has failed in range), its targets are no longer covered. After 2 s, the remaining aircraft re-auction them among themselves. Each one runs the same auction and takes only what it wins.
 - **When two aircraft plan the same target** (lost messages can cause this), whoever would get there first keeps it.
 - **If a target stays unclaimed** for 6 s, because lost messages left the aircraft with different pictures, the first aircraft to notice takes it.
+
+In 120 random team missions (2–6 aircraft, up to 50% radio loss, random failures, including a 5 km radio range), two aircraft only ever head for the same target briefly when one of them has a radio failure: its target is shared out, and when its radio recovers it takes a few seconds to hear and back off.
 - **An aircraft with nothing left to do** circles its launch point at its own altitude in a holding stack, ready to help, until it knows every target is done.
 
 ### Traffic avoidance
@@ -464,7 +471,7 @@ Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
 ```bash
 cmake -S . -B build
 cmake --build build -j
-./build/lettuce_tests               # 56 tests
+./build/lettuce_tests               # 58 tests
 ./build/lettuce_mc --runs 300       # Monte Carlo batch with pass/fail gates
 ./build/lettuce --csv run.csv       # fly the demo mission and log telemetry
 python3 tools/plot_run.py run.csv   # plot it, with the EKF estimate (needs matplotlib)
@@ -530,7 +537,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 
 ### Testing
 
-- **56 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
+- **58 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
   - guidance geometry
   - path following against direct-to-waypoint
   - EKF accuracy and bias learning
@@ -541,8 +548,9 @@ Wind is given as a speed and the compass direction it blows from, like a weather
   - the random generator against JavaScript reference values
   - Monte Carlo reproducibility, independence from thread count, and gates that catch a regression
   - the airframe against the published Altius-600 figures, running out of energy, turning home on low energy, and a flight with no time limit
+  - teams never sending two aircraft to one target, including teammates out of radio range for minutes
   - the target auction, teams completing with an aircraft lost and with 70% radio loss, idle aircraft standing by, and traffic avoidance in the four-way crossing and in 80 random crowded missions
-- **`tools/parity_suite.sh`** flies 18 single-aircraft scenarios (including low energy and a 200 km flight) and 6 team scenarios in both engines and fails if the true or estimated position, the event log, the outcome, or (for teams) any aircraft's targets, radio traffic or separation differ.
+- **`tools/parity_suite.sh`** flies 18 single-aircraft scenarios (including low energy and a 200 km flight) and 8 team scenarios in both engines and fails if the true or estimated position, the event log, the outcome, or (for teams) any aircraft's targets, radio traffic or separation differ.
 - **`tools/mc_parity.js`** re-flies a C++ Monte Carlo report in JavaScript and checks every run's results match.
 - **CI** runs all of these on every push, plus a 500-run Monte Carlo batch whose gates must pass (60 runs in the sanitizer build).
 
@@ -577,7 +585,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 | `web/engine.js` | JavaScript port of all of the above |
 | `web/viewer.html` | Browser console: planner, replay and Monte Carlo (vanilla JS + canvas), OpenStreetMap basemap and place search |
 | `include/lettuce/team.hpp`, `src/team.cpp` | Team layer: radio with packet loss, target auction and re-allocation, traffic avoidance |
-| `examples/` | Example missions: the 200 km long-range loop, the four-way crossing and a crowded random team mission |
+| `examples/` | Example missions: the 200 km long-range loop, the four-way crossing, a crowded random team mission, and a team working out of radio range of each other |
 | `tools/parity.js`, `tools/parity_suite.sh`, `tools/mc_parity.js`, `tools/team_parity.js` | C++ vs JavaScript parity checks |
 | `tools/build_viewer.py`, `tools/plot_run.py` | Bundle replays into a page; plot a CSV log |
 

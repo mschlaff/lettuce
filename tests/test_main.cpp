@@ -874,6 +874,66 @@ TEST(team_copes_with_heavy_radio_loss) {
     CHECK(r.messagesDelivered < r.messagesSent / 2);
 }
 
+// Seconds during which two aircraft were flying to the same target.
+double sharedTargetTime(const MissionSpec& m) {
+    TeamSimulation team(m);
+    const std::size_t n = team.size();
+    std::vector<std::vector<std::pair<double, int>>> tracks(n);
+    for (std::size_t v = 0; v < n; ++v) {
+        team.setObserver(v, [&tracks, v](const Frame& f) {
+            tracks[v].push_back({f.time, f.mode == FlightMode::Mission ? f.target : -1});
+        });
+    }
+    team.run();
+    double shared = 0.0;
+    std::size_t len = 0;
+    for (const auto& tr : tracks) len = std::max(len, tr.size());
+    for (std::size_t i = 0; i < len; ++i) {
+        std::vector<int> seen;
+        bool dup = false;
+        for (const auto& tr : tracks) {
+            if (i >= tr.size() || tr[i].second < 0) continue;
+            dup = dup || std::find(seen.begin(), seen.end(), tr[i].second) != seen.end();
+            seen.push_back(tr[i].second);
+        }
+        if (dup) shared += 0.02;
+    }
+    return shared;
+}
+
+TEST(out_of_radio_range_teammates_keep_their_targets) {
+    // Two aircraft working far apart with a short-range radio: they lose
+    // contact for minutes. Each must assume the other carries on, not take
+    // over its targets and fly to them too.
+    MissionSpec m = MissionSpec::teamDemo(2);
+    m.team.comms.range = 2500.0;
+    m.team.vehicles[0].start = {-3000.0, 0.0, 100.0};
+    m.team.vehicles[1].start = {3000.0, 0.0, 100.0};
+    m.waypoints = {{{-4000.0, 2000.0, 120.0}, 30.0}, {{-2500.0, 3500.0, 120.0}, 30.0}, {{-4500.0, 4000.0, 120.0}, 30.0},
+                   {{4000.0, 2000.0, 120.0}, 30.0}, {{2500.0, 3500.0, 120.0}, 30.0}, {{4500.0, 4000.0, 120.0}, 30.0}};
+    const TeamResult r = TeamSimulation(m).run();
+    CHECK(r.success());
+    CHECK(r.duplicates == 0);
+    CHECK(sharedTargetTime(m) == 0.0);
+    // And when a teammate goes quiet while it must be in range (its radio
+    // failed), its targets are shared out without waiting.
+    MissionSpec f = MissionSpec::teamDemo(3);
+    Fault lost{Fault::Type::LinkLoss, 50.0, 0.0};
+    lost.vehicle = 1;
+    f.sim.faults.push_back(lost);
+    const TeamResult rf = TeamSimulation(f).run();
+    CHECK(rf.allVisited() && rf.reallocations > 0 && rf.duplicates == 0);
+    CHECK(rf.allVisitedAt < 240.0);
+}
+
+TEST(team_demo_never_sends_two_aircraft_to_one_target) {
+    for (double drop : {0.0, 0.3, 0.6}) {
+        MissionSpec m = MissionSpec::teamDemo(4);
+        m.team.comms.dropRate = drop;
+        CHECK(sharedTargetTime(m) == 0.0);
+    }
+}
+
 TEST(idle_aircraft_stand_by_until_the_team_is_done) {
     MissionSpec m = MissionSpec::teamDemo(2);
     m.waypoints.resize(1);   // one target, two aircraft

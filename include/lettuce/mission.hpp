@@ -44,7 +44,7 @@ struct TeamVehicle {
 
 struct CommsConfig {
     double rateHz = 2.0;      // broadcasts per second, per aircraft
-    double range = 5000.0;    // m, beyond this nothing gets through
+    double range = 20000.0;   // m, beyond this nothing gets through
     double dropRate = 0.1;    // chance each message to each teammate is lost
     double lostAfter = 5.0;   // s of silence before a teammate counts as gone
 };

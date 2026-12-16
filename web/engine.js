@@ -288,7 +288,7 @@
         }
       }
       const cm = sec(tv, "comms"), sp = sec(tv, "separation");
-      t.comms = { rateHz: num(cm, "rateHz", 2.0), range: num(cm, "range", 5000.0), dropRate: num(cm, "dropRate", 0.1), lostAfter: num(cm, "lostAfter", 5.0) };
+      t.comms = { rateHz: num(cm, "rateHz", 2.0), range: num(cm, "range", 20000.0), dropRate: num(cm, "dropRate", 0.1), lostAfter: num(cm, "lostAfter", 5.0) };
       t.separation = { enabled: bool(sp, "enabled", true), minDistance: num(sp, "minDistance", 120.0), verticalBuffer: num(sp, "verticalBuffer", 30.0),
         lookahead: num(sp, "lookahead", 30.0), turnDeg: num(sp, "turnDeg", 45.0) };
       req(t.vehicles.length <= 8, "a team can have at most 8 vehicles");
@@ -1215,6 +1215,20 @@
       return d;
     };
     const predicted = (p, t) => { const age = t - p.heard; return { x: p.pos.x + p.velE * age, y: p.pos.y + p.velN * age, z: p.pos.z + p.velU * age }; };
+    // Silent teammates (mirrors kOverdueFactor / kOverdueGraceS in team.cpp).
+    const OVERDUE_FACTOR = 1.5, OVERDUE_GRACE_S = 60.0;
+    const cruise = m.aircraft.cruiseSpeed;
+    const setDue = (p, t) => {
+      const planLen = p.plan.length ? arrival(p.pos, p.plan, p.plan[p.plan.length - 1]) : 0.0;
+      p.planDue = t + (OVERDUE_FACTOR * planLen) / cruise + OVERDUE_GRACE_S;
+    };
+    const holds = (p, task, t, me) => {
+      if (!p.available || !p.plan.includes(task)) return false;
+      const age = t - p.heard;
+      if (age <= cc.lostAfter) return true;
+      const surelyInRange = dist2(me, p.pos) + cruise * age < cc.range;
+      return !surelyInRange && t <= p.planDue;
+    };
 
     // Launch briefing: everyone starts with the same picture and runs the same auction.
     {
@@ -1225,8 +1239,10 @@
         a.peers = agents.map((b) => {
           const h = deg2rad(b.headingDeg);
           return { heard: 0.0, lastRx: -1e9, pos: { x: b.home.x, y: b.home.y, z: b.home.z }, velE: b.homeSpeed * Math.sin(h), velN: b.homeSpeed * Math.cos(h),
-            velU: 0.0, mode: 0, available: true, airborne: true, plan: b.plan.slice(), active: true };
+            velU: 0.0, mode: 0, available: true, airborne: true, plan: b.plan.slice(), active: true,
+            planDue: 0.0, silentLogged: false, stoppedLogged: false };
         });
+        for (const p of a.peers) setDue(p, 0.0);
       }
     }
 
@@ -1246,15 +1262,18 @@
         for (let j = 0; j < n; ++j) {
           if (j === a.id) continue;
           const p = a.peers[j];
+          const who = agents[j].name;
           const silent = t - p.heard > cc.lostAfter;
-          const act = p.available && !silent;
-          if (act !== p.active) {
-            const who = agents[j].name;
-            if (act || silent || p.airborne) {
-              events.push({ t, kind: "team", text: act ? `Back in contact with ${who}` : silent ? `Lost contact with ${who}` : `${who} has stopped working on targets` });
-            }
-            p.active = act;
+          if (silent !== p.silentLogged && (p.available || !silent)) {
+            const inRange = dist2(nav, p.pos) + cruise * (t - p.heard) < cc.range;
+            events.push({ t, kind: "team", text: !silent ? `Back in contact with ${who}`
+              : inRange ? `Lost contact with ${who} within radio range: its radio may have failed`
+              : `Lost contact with ${who}: assuming it carries on with its plan` });
+            p.silentLogged = silent;
           }
+          if (!silent && !p.available && !p.stoppedLogged && p.airborne) events.push({ t, kind: "team", text: `${who} has stopped working on targets` });
+          if (!silent) p.stoppedLogged = !p.available;
+          p.active = p.available && !silent;
         }
 
         let changed = false;
@@ -1268,7 +1287,7 @@
           let drop = false;
           for (let j = 0; j < n && !drop; ++j) {
             const p = a.peers[j];
-            if (j === a.id || !p.active || !p.plan.includes(task)) continue;
+            if (j === a.id || !holds(p, task, t, nav)) continue;
             const theirs = arrival(predicted(p, t), p.plan, task);
             if (theirs < mine || (theirs === mine && j < a.id)) drop = true;
           }
@@ -1281,7 +1300,7 @@
           let covered = !!a.done[task] || a.plan.includes(task);
           for (let j = 0; j < n && !covered; ++j) {
             const p = a.peers[j];
-            covered = j !== a.id && p.active && p.plan.includes(task);
+            covered = j !== a.id && holds(p, task, t, nav);
           }
           if (covered) { a.orphanSince[task] = -1.0; continue; }
           if (a.orphanSince[task] < 0.0) a.orphanSince[task] = t;
@@ -1311,7 +1330,17 @@
         if (taken.length) {
           taken.sort((x, y) => x - y);
           res.reallocations += taken.length;
-          events.push({ t, kind: "team", text: `Taking over ${listTargets(taken)}` });
+          const check = [], takeOver = [];
+          for (const task of taken) {
+            let silentOwner = false;
+            for (let j = 0; j < n && !silentOwner; ++j) {
+              const p = a.peers[j];
+              silentOwner = j !== a.id && p.available && t - p.heard > cc.lostAfter && p.plan.includes(task);
+            }
+            (silentOwner ? check : takeOver).push(task);
+          }
+          if (takeOver.length) events.push({ t, kind: "team", text: `Taking over ${listTargets(takeOver)}` });
+          if (check.length) events.push({ t, kind: "team", text: `No word for too long from the teammate flying ${listTargets(check)}: going to check` });
           changed = true;
         }
         if (changed) {
@@ -1438,6 +1467,7 @@
             const p = dst.peers[from];
             p.heard = t; p.lastRx = t; p.pos = msg.pos; p.velE = msg.velE; p.velN = msg.velN; p.velU = msg.velU;
             p.mode = msg.mode; p.available = msg.available; p.airborne = msg.airborne; p.plan = msg.plan.slice();
+            setDue(p, t);
             for (let ti = 0; ti < msg.done.length; ++ti) if (msg.done[ti]) dst.done[ti] = 1;
           }
         }
@@ -1511,7 +1541,7 @@
     m.faults = [];
     m.team = {
       vehicles: [...Array(nVehicles).keys()].map((i) => ({ name: `UAV-${i + 1}`, e: 250 * i, n: 0, alt: 100, headingDeg: 0, speed: 30 })),
-      comms: { rateHz: 2, range: 5000, dropRate: 0.1, lostAfter: 5 },
+      comms: { rateHz: 2, range: 20000, dropRate: 0.1, lostAfter: 5 },
       separation: { enabled: true, minDistance: 120, verticalBuffer: 30, lookahead: 30, turnDeg: 45 },
       reallocateAfter: 2,
     };

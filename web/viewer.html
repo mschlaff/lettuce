@@ -1962,7 +1962,7 @@
   // ---- team planning
   const isTeam = (m) => !!(m && m.team && m.team.vehicles && m.team.vehicles.length >= 2);
   const TEAM_DEFAULTS = {
-    comms: { rateHz: 2, range: 5000, dropRate: 0.1, lostAfter: 5 },
+    comms: { rateHz: 2, range: 20000, dropRate: 0.1, lostAfter: 5 },
     separation: { enabled: true, minDistance: 120, verticalBuffer: 30, lookahead: 20, turnDeg: 45 },
     reallocateAfter: 2,
   };
