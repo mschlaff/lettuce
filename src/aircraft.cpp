@@ -1,5 +1,7 @@
 #include "lettuce/aircraft.hpp"
 
+#include "lettuce/camera.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -85,12 +87,7 @@ void Aircraft::step(const ControlInputs& u, double dt, Integrator method) {
 
 Quat Aircraft::attitude() const {
     // Body frame: x forward, y left, z up (FLU). World frame: ENU.
-    // ENU yaw angle is measured counter-clockwise from East, so convert
-    // from compass heading: yaw = pi/2 - heading.
-    const Quat yaw = Quat::fromAxisAngle({0, 0, 1}, kPi / 2.0 - state_.heading);
-    const Quat pitch = Quat::fromAxisAngle({0, 1, 0}, -state_.gamma);  // nose up
-    const Quat roll = Quat::fromAxisAngle({1, 0, 0}, state_.bank);     // right wing down
-    return (yaw * pitch * roll).normalized();
+    return attitudeQuat(state_.heading, state_.gamma, state_.bank);
 }
 
 }  // namespace lettuce

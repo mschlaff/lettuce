@@ -41,6 +41,17 @@ const controlDt = 1 / cpp.config.controlHz;
 const sameText = js.events.length === cpp.events.length && js.events.every((e, i) => e.text === cpp.events[i].text);
 const eventDiff = sameText ? Math.max(0, ...js.events.map((e, i) => Math.abs(e.t - cpp.events[i].t))) : Infinity;
 
+// Camera: same sightings and the same located positions.
+function cameraCheck(js, cpp) {
+  const a = (js.camera && js.camera.targets) || [], b = (cpp.camera && cpp.camera.targets) || [];
+  let worst = 0, same = a.length === b.length;
+  a.forEach((t, i) => {
+    const u = b[i] || {};
+    if (t.sightings !== u.sightings || (t.estE === undefined) !== (u.estE === undefined)) same = false;
+    if (t.estE !== undefined && u.estE !== undefined) worst = Math.max(worst, Math.hypot(t.estE - u.estE, t.estN - u.estN));
+  });
+  return ["camera", same && worst <= 0.05, `${a.length} targets, ${a.reduce((s, t) => s + t.sightings, 0)} sightings, max diff ${worst.toFixed(3)} m`];
+}
 const checks = [
   ["frame count", Math.abs(js.frames.length - cpp.frames.length) <= 1, `${js.frames.length} vs ${cpp.frames.length}`],
   ["outcome", js.result.outcomeText === cpp.result.outcomeText, `${js.result.outcomeText} vs ${cpp.result.outcomeText}`],
@@ -49,6 +60,7 @@ const checks = [
   ["altitude", maxAlt <= 0.5, `max diff ${maxAlt.toFixed(4)} m`],
   ["airspeed", maxSpeed <= 0.1, `max diff ${maxSpeed.toFixed(4)} m/s`],
   ["nav estimate", maxEst <= 0.5, `max diff ${maxEst.toFixed(4)} m`],
+  cameraCheck(js, cpp),
 ];
 
 console.log(`Parity: ${mission.name || missionPath}`);

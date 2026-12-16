@@ -9,7 +9,7 @@ A **software-in-the-loop (SIL) simulator for a small fixed-wing UAV**, written i
 
 **[▶ Live demo: plan, fly and replay missions in your browser](https://mschlaff.github.io/lettuce/)**
 
-Missions sit on a real OpenStreetMap map, so waypoints are real places at real distances. The flight software never sees the true state. It flies on noisy, biased sensors through a navigation EKF, follows the planned path with cross-track guidance, and handles failures with a failsafe state machine. Physics and flight software run at separate rates, the way real flight code does, and every run is deterministic. A **Monte Carlo harness** flies hundreds of randomized missions on every push and fails the build if safety or accuracy slips. **Teams of aircraft** share out targets over a lossy radio, take over a teammate's share when it drops out, and give way to each other in the air.
+Missions sit on a real OpenStreetMap map, so waypoints are real places at real distances. The flight software never sees the true state. It flies on noisy, biased sensors through a navigation EKF, follows the planned path with cross-track guidance, and handles failures with a failsafe state machine. Physics and flight software run at separate rates, the way real flight code does, and every run is deterministic. A **Monte Carlo harness** flies hundreds of randomized missions on every push and fails the build if safety or accuracy slips. **Teams of aircraft** share out targets over a lossy radio, take over a teammate's share when it drops out, and give way to each other in the air. A **gimballed camera** finds each target and works out where it really is on the ground, by projecting the pixel it appears at through the aircraft's attitude quaternion.
 
 ![Replay console: GPS lost, dead reckoning home](docs/replay-console.png)
 
@@ -32,6 +32,8 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 | **Team of 3** sharing 8 targets | all 8 visited by 2:27, no target visited twice, aircraft never closer than 250 m |
 | Team of 3, **engine failure** on UAV-2 at 0:45 | the other two take over its 3 targets; all 8 visited by 3:23 |
 | Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:18 |
+| **Camera target localization**: 4 targets, really 32 m on average from where they were reported | each located to 4.4 m on average (1.2 m once the compass bias has been learned) from about 50 sightings |
+| Team of 3, **camera sightings pooled** across aircraft | all 8 targets located, 4.2 m on average |
 | **Four-way crossing**: 4 aircraft meet in the middle | each aircraft assigned the target across from it: closest approach 186 m with traffic avoidance, **12 m** without |
 
 The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise and every dropped radio message.
@@ -123,6 +125,8 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
     - **Colored strip along the top:** when a failsafe was in control, in amber for Hold, cyan for Return to launch and red for Glide.
     - **Ticks along the bottom:** waypoints being reached.
 19. **Background map.** Dark map, street map or none. The map appears when the flight has a real-world origin, with the OpenStreetMap credit in the bottom-right corner. Hover over the map to read the latitude and longitude under the cursor.
+
+**Camera** (in the right rail, and on the map). The cyan outline on the map is the patch of ground in the camera's picture, with a dotted line to its centre. Small red squares are where the targets really are, and a cyan × is where the camera placed each one, shown once the aircraft has been there (zoom in to read how far off it was). The panel draws the picture itself: the ground as a 50 m checkerboard, the targets, and a green box around each one being located. Under it: what the camera is pointed at, the gimbal angles, and how many targets have been located so far.
 
 ### Plan mission mode
 
@@ -419,6 +423,38 @@ Splitting the wind into a slow mean and a fast-fading gust fixed both:
 
 Every existing test passed unchanged with the new filter. None of the hand-picked scenarios had shown the problem; it took the spread of conditions to find it.
 
+## Camera target localization
+
+Each aircraft carries a pan/tilt camera ball, like the EO/IR ball on an Altius-600. The waypoints are **cues**: someone reported a target there, but the real thing is some way off (20 m per axis, 1-sigma, by default). As the aircraft flies to a target, the camera points at it, finds it in the picture, and works out where it really is.
+
+![Camera locating a target](docs/camera.png)
+
+*The cyan outline is what the camera sees on the ground. The panel on the right is the simulated picture: WP2 is in the green box, a little off the crosshair because the gimbal is pointed at the best estimate so far.*
+
+### From a pixel to a point on the ground
+
+```
+ray in the camera     r_c = ((u - cx) / f, (v - cy) / f, 1)              pinhole: f from the 30° field of view
+ray in the world      r_w = q_body · q_pan · q_tilt · q_opt · r_c         rotated by quaternions (Hamilton, ENU)
+ground point          p = pos + t · r_w,   t = (ground - pos.z) / r_w.z
+```
+
+- **`q_body`**, the attitude quaternion: yaw from the compass heading, pitch from the flight path angle, roll from the bank.
+- **`q_pan`, `q_tilt`**: the gimbal. Pan is clockwise from the nose, tilt is down from the wing plane (-20° to 90°: the ball can't look far above the wings).
+- **`q_opt`**: turns the camera's optical frame (x right, y down, z out of the lens) into the gimbal frame.
+
+The simulator makes each pixel from the **true** pose: true position and attitude, and the gimbal's real angles. The flight software projects it back with what it **believes**: the EKF's position and altitude, its bias-corrected heading, the noisy bank and pitch readings, the gimbal's encoder readings (0.1° noise) and the detector's centroid (1.5 px noise). So every navigation error becomes a ground error. A pointing error of e radians moves the point by about slant² / height × e, so far, shallow looks are much worse than close, steep ones. The software ignores sightings flatter than 15° below the horizon, and averages the rest weighted by 1 / (slant² / height)², so the close looks count most.
+
+The gimbal points at the cue at first, then at the running estimate once it has 5 sightings, so the target stays near the centre of the picture as the aircraft closes in. In a team, every aircraft's sightings of a target are pooled.
+
+### What limits it
+
+Flying the survey box with the default sensors, the four targets were reported 20 to 53 m from where they really were, and were each located to **1.2 to 10.4 m**. The worst is the first target: it's found before the aircraft has made a turn, and the EKF can only tell a compass bias from the wind in turns (see *Navigation*). The 3° bias it hasn't learned yet rotates every line of sight by up to 3°. With an unbiased compass, the same flight locates all four to within 2.4 m (1.2 m on average). Once the filter has learned the bias, after the first corner, the later targets come in at 1 to 4 m.
+
+The round trip from pixel to ground and back is exact to 10⁻¹² px for any attitude and gimbal angle (a test checks 2,000 random poses), and with perfect navigation every target is located to within 0.2 m. So the error you see is the navigation's error, which is the point: the camera shows what the EKF's quality is worth on the ground.
+
+The camera draws its noise from its own random stream, so turning it on or off doesn't change the flight.
+
 ## Multi-vehicle coordination
 
 With two or more aircraft, a mission's waypoints become targets for the team to share. Each aircraft runs the complete single-aircraft stack (sensors, EKF, navigator, failsafes, autopilot) plus a small team layer. There is no ground station or central planner: every aircraft decides for itself from what it has heard.
@@ -529,6 +565,7 @@ Mission files use the `lettuce/mission@1` JSON format. Every section is optional
   "environment": {"gustSigma": 1.5, "gustTau": 3},
   "aircraft": {"massKg": 12.25, "wingSpanM": 2.54, "cd0": 0.04, "energyWh": 1770, "cruiseSpeed": 30},
   "sensors": {"enabled": true, "seed": 1, "gpsHz": 5, "headingBiasDeg": 3},
+  "camera": {"enabled": true, "hfovDeg": 30, "widthPx": 1280, "heightPx": 720, "cueSigma": 20, "pixelSigma": 1.5, "gimbalSigmaDeg": 0.1},
   "guidance": {"pathFollowing": true, "loiterRadius": 200},
   "failsafe": {"gpsHoldAfter": 3, "gpsRtlAfter": 30, "linkRtlAfter": 10},
   "faults": [{"type": "gpsLoss", "start": 60, "duration": 20}],
@@ -551,7 +588,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 
 ### Testing
 
-- **60 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
+- **63 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
   - guidance geometry
   - path following against direct-to-waypoint
   - EKF accuracy and bias learning
@@ -562,9 +599,10 @@ Wind is given as a speed and the compass direction it blows from, like a weather
   - the random generator against JavaScript reference values
   - Monte Carlo reproducibility, independence from thread count, and gates that catch a regression
   - the airframe against the published Altius-600 figures, running out of energy, turning home on low energy, and a flight with no time limit
+  - the camera: hand-worked geometry (looking ahead, to the side, banked and pitched), pixel → ground → pixel round trips for 2,000 random poses, and locating targets in flight with perfect and with real navigation
   - teams never sending two aircraft to one target, including teammates out of radio range for minutes
   - the target auction and route improvement (crossings 60 → 0 on random problems), assigned targets, teams completing with an aircraft lost and with 70% radio loss, idle aircraft standing by, and traffic avoidance in the four-way crossing and in 80 random crowded missions
-- **`tools/parity_suite.sh`** flies 18 single-aircraft scenarios (including low energy and a 200 km flight) and 8 team scenarios in both engines and fails if the true or estimated position, the event log, the outcome, or (for teams) any aircraft's targets, radio traffic or separation differ.
+- **`tools/parity_suite.sh`** flies 18 single-aircraft scenarios (including low energy and a 200 km flight) and 8 team scenarios in both engines and fails if the true or estimated position, the event log, the outcome, the camera's sightings and located targets, or (for teams) any aircraft's targets, radio traffic or separation differ.
 - **`tools/mc_parity.js`** re-flies a C++ Monte Carlo report in JavaScript and checks every run's results match.
 - **CI** runs all of these on every push, plus a 500-run Monte Carlo batch whose gates must pass (60 runs in the sanitizer build).
 
@@ -588,6 +626,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 | `include/lettuce/navigator.hpp`, `src/navigator.cpp` | Guidance and the mission/failsafe state machine |
 | `include/lettuce/autopilot.hpp`, `src/autopilot.cpp` | Course, altitude and airspeed loops; glide mode |
 | `include/lettuce/pid.hpp`, `src/pid.cpp` | PID with anti-windup and feed-forward |
+| `include/lettuce/camera.hpp`, `src/camera.cpp` | Gimballed camera: attitude and camera quaternions, pinhole projection, pixel to ground, target tracks |
 | `include/lettuce/sim.hpp`, `src/sim.cpp` | Multi-rate loop, faults, gusts, outcomes, events |
 | `include/lettuce/rng.hpp` | Seeded generator shared bit for bit with JavaScript |
 | `include/lettuce/mission.hpp`, `src/mission.cpp` | Mission files: parse, validate, build a simulation; geographic origin and lat/lon conversion |
@@ -615,6 +654,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 - **The autopilot doesn't know the true airframe.** Monte Carlo varies mass, drag and thrust, but the feed-forward keeps using the nominal numbers, as real flight software would.
 - **No ground station in the team.** Every aircraft runs the same deterministic auction on what it has heard, so they agree when their information agrees, and simple rules (closest keeps it, take what's unclaimed) repair it when messages are lost. One aircraft failing can't take the plan down.
 - **Allocation is the first layer of deconfliction.** Sharing targets by shortest resulting route keeps paths apart, so traffic avoidance only has to handle what's left.
+- **Make the picture from the truth, read it with the estimate.** The camera's pixels come from the true pose and the flight software's ground points from its believed pose, so the localization error is an honest measure of the navigation, not a number made up for the camera.
 - **Point-mass model first.** A 3-DOF model with first-order attitude response captures the guidance and control behavior that matters at mission level, and it's fast and easy to verify.
 - **One flight model, two runtimes.** The browser engine mirrors the C++ step for step, including the order of random draws, and CI fails if they ever disagree.
 - **No dependencies,** so it builds anywhere, including embedded-style toolchains.
@@ -628,7 +668,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 - [x] Fault injection, failsafe state machine and gusts
 - [x] Real-world maps: OpenStreetMap basemap, place search, lat/lon waypoints
 - [x] Monte Carlo testing: hundreds of randomized runs with pass/fail gates in CI, and a browser view to explore them
-- [ ] **Camera target localization:** project an image pixel to a ground point using the attitude quaternion
+- [x] Camera target localization: project an image pixel to a ground point using the attitude quaternion
 - [x] Multi-vehicle coordination: target auction and re-allocation, radio with packet loss, traffic avoidance
 - [ ] **MAVLink interface** so a ground station like QGroundControl can fly the simulator
 - [ ] **Full 6-DOF rigid-body dynamics** with aerodynamic coefficients

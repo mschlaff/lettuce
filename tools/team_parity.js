@@ -23,7 +23,19 @@ const js = simulate(mission);
 const F = Object.fromEntries(cpp.fields.map((f, i) => [f, i]));
 const controlDt = 1 / cpp.config.controlHz;
 
+// Camera: same sightings and the same located positions.
+function cameraCheck(js, cpp) {
+  const a = (js.camera && js.camera.targets) || [], b = (cpp.camera && cpp.camera.targets) || [];
+  let worst = 0, same = a.length === b.length;
+  a.forEach((t, i) => {
+    const u = b[i] || {};
+    if (t.sightings !== u.sightings || (t.estE === undefined) !== (u.estE === undefined)) same = false;
+    if (t.estE !== undefined && u.estE !== undefined) worst = Math.max(worst, Math.hypot(t.estE - u.estE, t.estN - u.estN));
+  });
+  return ["camera", same && worst <= 0.05, `${a.length} targets, ${a.reduce((s, t) => s + t.sightings, 0)} sightings, max diff ${worst.toFixed(3)} m`];
+}
 const checks = [];
+checks.push(cameraCheck(js, cpp));
 const keys = ["visited", "duplicates", "messagesSent", "messagesDelivered", "reallocations", "separationLosses"];
 checks.push(["team result", keys.every((k) => js.result[k] === cpp.result[k]) && js.result.outcomeText === cpp.result.outcomeText &&
   Math.abs(js.result.minSeparation - cpp.result.minSeparation) <= 0.5,

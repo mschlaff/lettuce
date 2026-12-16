@@ -70,6 +70,22 @@ void writeWaypoints(std::ostream& out, const std::vector<Waypoint>& wps) {
     out << "],\n";
 }
 
+// Camera config and what was found, one entry per target.
+void writeCamera(std::ostream& out, const MissionSpec& mission, const std::vector<LocatedTarget>& located) {
+    const CameraConfig& cc = mission.sim.camera;
+    out << std::setprecision(2);
+    out << "  \"camera\": {\"enabled\": " << (cc.enabled ? "true" : "false") << ", \"widthPx\": " << cc.widthPx
+        << ", \"heightPx\": " << cc.heightPx << ", \"hfovDeg\": " << cc.hfovDeg << ", \"targets\": [";
+    for (std::size_t i = 0; i < located.size(); ++i) {
+        const LocatedTarget& l = located[i];
+        out << (i ? ", " : "") << "{\"cueE\": " << l.cue.x << ", \"cueN\": " << l.cue.y << ", \"trueE\": " << l.truth.x
+            << ", \"trueN\": " << l.truth.y << ", \"cueError\": " << l.cueError << ", \"sightings\": " << l.sightings;
+        if (l.located) out << ", \"estE\": " << l.estimate.x << ", \"estN\": " << l.estimate.y << ", \"error\": " << l.error;
+        out << "}";
+    }
+    out << "]},\n";
+}
+
 void writeEvents(std::ostream& out, const std::vector<SimEvent>& events) {
     out << "[";
     for (std::size_t i = 0; i < events.size(); ++i) {
@@ -83,7 +99,8 @@ const char* kFields =
     "\"t\", \"e\", \"n\", \"alt\", \"speed\", \"heading\", \"bank\", "
     "\"gamma\", \"throttle\", \"tgtHeading\", \"tgtAlt\", \"tgtSpeed\", \"wp\", "
     "\"estE\", \"estN\", \"estAlt\", \"sigE\", \"sigN\", \"corr\", \"windE\", \"windN\", "
-    "\"trueWindE\", \"trueWindN\", \"mode\", \"gps\", \"link\", \"engine\", \"energy\"";
+    "\"trueWindE\", \"trueWindN\", \"mode\", \"gps\", \"link\", \"engine\", \"energy\", "
+    "\"camPan\", \"camTilt\", \"camAim\", \"camSeen\"";
 
 // Long flights are thinned to at most this many frames per aircraft (every
 // k-th frame, plus the last), so a four-hour replay still loads quickly.
@@ -108,7 +125,8 @@ void writeFrames(std::ostream& out, const std::vector<Frame>& all, bool team, co
             << ',' << f.nav.sigN << ',' << std::setprecision(3) << f.nav.corrEN << std::setprecision(2)
             << ',' << f.nav.windE << ',' << f.nav.windN << ',' << f.wind.x << ',' << f.wind.y
             << ',' << static_cast<int>(f.mode) << ',' << (f.gpsOk ? 1 : 0) << ',' << (f.linkOk ? 1 : 0)
-            << ',' << (f.engineOk ? 1 : 0) << ',' << std::setprecision(4) << f.energy << std::setprecision(2);
+            << ',' << (f.engineOk ? 1 : 0) << ',' << std::setprecision(4) << f.energy << std::setprecision(2)
+            << ',' << rad2deg(f.camPan) << ',' << rad2deg(f.camTilt) << ',' << f.camAim << ',' << f.camSeen;
         if (team) out << ',' << f.target << ',' << (f.avoiding ? 1 : 0) << ',' << f.heard;
         out << ']' << (i + 1 < frames.size() ? ",\n" : "\n");
     }
@@ -129,6 +147,7 @@ void ReplayRecorder::write(std::ostream& out, const MissionSpec& mission,
     out << ",\n";
     out << "  \"mission\": " << missionToJson(mission, 0) << ",\n";
     writeWaypoints(out, mission.waypoints);
+    writeCamera(out, mission, result.located);
     out << "  \"events\": ";
     writeEvents(out, result.events);
     out << ",\n";
@@ -158,6 +177,7 @@ void writeTeamReplay(std::ostream& out, const MissionSpec& mission, const TeamRe
         << ", \"reallocations\": " << r.reallocations << "},\n";
     out << "  \"mission\": " << missionToJson(mission, 0) << ",\n";
     writeWaypoints(out, mission.waypoints);
+    writeCamera(out, mission, r.located);
     out << "  \"targets\": [";
     for (std::size_t i = 0; i < r.visitedAt.size(); ++i) {
         out << (i ? ", " : "") << "{\"visitedAt\": " << r.visitedAt[i] << ", \"by\": " << r.visitedBy[i] << "}";

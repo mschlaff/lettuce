@@ -819,7 +819,13 @@ TeamResult TeamSimulation::run() {
         if (observers_[static_cast<std::size_t>(ag.id)]) ag.sim.setObserver(observers_[static_cast<std::size_t>(ag.id)]);
     }
 
+    // Camera: every aircraft looks for the same targets, which really are
+    // where they are (one draw for the whole team).
+    std::vector<Vec3> cues;
+    for (const Waypoint& w : m.waypoints) cues.push_back(w.pos);
+    const std::vector<Vec3> truth = cameraTruth(cues, m.sim.camera, m.sim.sensors.seed);
     for (Agent& a : agents) {
+        a.sim.setCameraTargets(cues, truth);
         a.sim.begin();
         a.sim.navigator().setRoute(route(a), a.home);
     }
@@ -923,6 +929,14 @@ TeamResult TeamSimulation::run() {
         res.names.push_back(a.name);
         res.vehicles.push_back(a.sim.finish());
         res.time = std::max(res.time, res.vehicles.back().time);
+    }
+    // Pool every aircraft's sightings of each target.
+    if (m.sim.camera.enabled) {
+        std::vector<TargetTrack> pooled(cues.size());
+        for (const Agent& a : agents) {
+            for (std::size_t t = 0; t < pooled.size(); ++t) pooled[t].merge(a.sim.cameraTracks()[t]);
+        }
+        res.located = summarizeTracks(cues, truth, pooled);
     }
     return res;
 }

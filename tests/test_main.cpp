@@ -9,6 +9,7 @@
 
 #include <sstream>
 
+#include "lettuce/camera.hpp"
 #include "lettuce/ekf.hpp"
 #include "lettuce/json.hpp"
 #include "lettuce/mission.hpp"
@@ -148,6 +149,102 @@ TEST(rk4_drifts_less_than_euler_in_a_circle) {
         return std::abs((ac.state().pos - center).normXY() - radius);
     };
     CHECK(radialError(Integrator::RK4) < radialError(Integrator::Euler));
+}
+
+TEST(camera_projection_matches_hand_geometry) {
+    CameraConfig c;
+    const Vec3 pos{0, 0, 100};
+    Pixel px;
+    Vec3 g;
+    const Quat level = attitudeQuat(0.0, 0.0, 0.0);  // heading north, wings level
+    const Pixel centre{0.5 * c.widthPx, 0.5 * c.heightPx};
+    // Lens 45 deg down, straight ahead: the image centre is 100 m north.
+    CHECK(pixelToGround(c, pos, cameraQuat(level, 0.0, deg2rad(45.0)), centre, 0.0, g));
+    CHECK_NEAR(g.x, 0.0, 1e-9);
+    CHECK_NEAR(g.y, 100.0, 1e-9);
+    // Panned 90 deg right: 100 m east.
+    CHECK(pixelToGround(c, pos, cameraQuat(level, deg2rad(90.0), deg2rad(45.0)), centre, 0.0, g));
+    CHECK_NEAR(g.x, 100.0, 1e-9);
+    CHECK_NEAR(g.y, 0.0, 1e-9);
+    // Heading east, straight ahead: east.
+    CHECK(pixelToGround(c, pos, cameraQuat(attitudeQuat(kPi / 2.0, 0.0, 0.0), 0.0, deg2rad(45.0)), centre, 0.0, g));
+    CHECK_NEAR(g.x, 100.0, 1e-9);
+    // Looking straight down: right wing down tips the lens left (west),
+    // nose up tips it forward (north): the belly faces ahead.
+    CHECK(pixelToGround(c, pos, cameraQuat(attitudeQuat(0.0, 0.0, deg2rad(10.0)), 0.0, deg2rad(90.0)), centre, 0.0, g));
+    CHECK_NEAR(g.x, -100.0 * std::tan(deg2rad(10.0)), 1e-9);
+    CHECK(pixelToGround(c, pos, cameraQuat(attitudeQuat(0.0, deg2rad(5.0), 0.0), 0.0, deg2rad(90.0)), centre, 0.0, g));
+    CHECK_NEAR(g.y, 100.0 * std::tan(deg2rad(5.0)), 1e-9);
+    // Looking down, heading north: east is right in the image, north is up.
+    const Quat down = cameraQuat(level, 0.0, deg2rad(90.0));
+    CHECK(projectToPixel(c, pos, down, {10, 0, 0}, px) && px.u > centre.u && std::abs(px.v - centre.v) < 1e-9);
+    CHECK(projectToPixel(c, pos, down, {0, 10, 0}, px) && px.v < centre.v);
+    // Half the field of view off to the side lands on the image edge.
+    CHECK(projectToPixel(c, pos, cameraQuat(level, 0.0, 0.0), {99.0 * std::tan(deg2rad(c.hfovDeg / 2.0)), 99.0, 100.0}, px) == false ||
+          px.u > c.widthPx - 2);
+    // Behind the lens: not in the image.
+    CHECK(!projectToPixel(c, pos, cameraQuat(level, 0.0, 0.0), {0, -100, 100}, px));
+}
+
+TEST(camera_pixels_round_trip_through_the_ground_for_any_pose) {
+    CameraConfig c;
+    Rng rng(42);
+    double worst = 0.0, worstAim = 0.0;
+    for (int i = 0; i < 2000; ++i) {
+        const Vec3 pos{200.0 * (2.0 * rng.uniform() - 1.0), 200.0 * (2.0 * rng.uniform() - 1.0), 50.0 + 500.0 * rng.uniform()};
+        const Quat body = attitudeQuat(2.0 * kPi * rng.uniform(), deg2rad(16.0 * rng.uniform() - 8.0),
+                                       deg2rad(70.0 * rng.uniform() - 35.0));
+        // Point the gimbal at a random ground point: it lands in the image centre.
+        const Vec3 aim{pos.x + 1500.0 * (2.0 * rng.uniform() - 1.0), pos.y + 1500.0 * (2.0 * rng.uniform() - 1.0), 0.0};
+        double pan = 0.0, tilt = 0.0;
+        pointGimbal(body, pos, aim, pan, tilt);
+        const Quat cam = cameraQuat(body, pan, tilt);
+        Pixel px;
+        if (tilt > deg2rad(-19.0) && projectToPixel(c, pos, cam, aim, px)) {
+            worstAim = std::max(worstAim, std::hypot(px.u - 0.5 * c.widthPx, px.v - 0.5 * c.heightPx));
+        }
+        // Any pixel that sees the ground projects back to itself.
+        const Pixel p{c.widthPx * rng.uniform(), c.heightPx * rng.uniform()};
+        Vec3 g;
+        if (!pixelToGround(c, pos, cam, p, 0.0, g)) continue;
+        Pixel back;
+        CHECK(projectToPixel(c, pos, cam, g, back) || p.u > c.widthPx - 1e-6 || p.v > c.heightPx - 1e-6);
+        worst = std::max(worst, std::hypot(back.u - p.u, back.v - p.v));
+    }
+    std::printf("  worst round trip %.2g px, worst aim %.2g px\n", worst, worstAim);
+    CHECK(worst < 1e-6);
+    CHECK(worstAim < 1e-6);
+}
+
+TEST(camera_locates_targets_in_flight) {
+    MissionSpec m = MissionSpec::demo();
+    // With perfect navigation, only pixel and encoder noise are left: decimeters.
+    MissionSpec ideal = m;
+    ideal.sim.sensors.enabled = false;
+    const SimResult perfect = buildSimulation(ideal).run();
+    for (const LocatedTarget& l : perfect.located) CHECK(l.located && l.error < 0.5);
+    // With the EKF, heading, attitude and altitude errors come through, and
+    // grow with range. Still far better than the report it started from.
+    const SimResult r = buildSimulation(m).run();
+    CHECK(r.located.size() == m.waypoints.size() && !r.located.empty());
+    double sum = 0.0;
+    for (const LocatedTarget& l : r.located) {
+        CHECK(l.located && l.sightings >= 20);
+        CHECK(l.error < l.cueError);
+        sum += l.error;
+        std::printf("  target %.0f m off when reported, located to %.1f m from %d sightings\n", l.cueError, l.error, l.sightings);
+    }
+    CHECK(sum / static_cast<double>(r.located.size()) < 8.0);
+    // Turning the camera off changes nothing else about the flight.
+    MissionSpec off = m;
+    off.sim.camera.enabled = false;
+    const SimResult r2 = buildSimulation(off).run();
+    CHECK(r2.located.empty());
+    CHECK(r2.time == r.time && r2.maxEstError == r.maxEstError);
+    // A team pools its sightings.
+    const TeamResult t = TeamSimulation(MissionSpec::teamDemo(3)).run();
+    CHECK(t.located.size() == 8);
+    for (const LocatedTarget& l : t.located) CHECK(l.located && l.error < l.cueError);
 }
 
 TEST(airframe_matches_published_altius_600_figures) {
@@ -1152,8 +1249,8 @@ TEST(team_replay_has_one_recording_per_aircraft) {
     const JsonValue* vs = j.get("vehicles");
     CHECK(vs && vs->isArray() && vs->arr.size() == 2);
     const JsonValue* fields = j.get("fields");
-    CHECK(fields && fields->arr.size() == 31);
-    CHECK(vs->arr[0].get("frames")->arr[3].arr.size() == 31);
+    CHECK(fields && fields->arr.size() == 35);
+    CHECK(vs->arr[0].get("frames")->arr[3].arr.size() == 35);
 }
 
 }  // namespace

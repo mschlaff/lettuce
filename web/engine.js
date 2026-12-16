@@ -85,6 +85,7 @@
       attitudeSigmaDeg: 0.3,
     },
     environment: { gustSigma: 0, gustTau: 3 },
+    camera: { enabled: true, widthPx: 1280, heightPx: 720, hfovDeg: 30, rateHz: 5, pixelSigma: 1.5, gimbalSigmaDeg: 0.1, minDepressionDeg: 15, maxRange: 3000, cueSigma: 20 },
     failsafe: { gpsHoldAfter: 3, gpsRtlAfter: 30, linkRtlAfter: 10, rtlAltitude: 120, glideSpeed: 24, energyReserveS: 300, energyMargin: 1.3 },
     faults: [],
     waypoints: [
@@ -235,6 +236,28 @@
       baroBias: num(sn, "baroBias", ds.baroBias),
       attitudeSigmaDeg: num(sn, "attitudeSigmaDeg", ds.attitudeSigmaDeg),
     };
+
+    const cm = sec(input, "camera");
+    const dc = d.camera;
+    m.camera = {
+      enabled: bool(cm, "enabled", dc.enabled),
+      widthPx: num(cm, "widthPx", dc.widthPx), heightPx: num(cm, "heightPx", dc.heightPx),
+      hfovDeg: num(cm, "hfovDeg", dc.hfovDeg), rateHz: num(cm, "rateHz", dc.rateHz),
+      pixelSigma: num(cm, "pixelSigma", dc.pixelSigma), gimbalSigmaDeg: num(cm, "gimbalSigmaDeg", dc.gimbalSigmaDeg),
+      minDepressionDeg: num(cm, "minDepressionDeg", dc.minDepressionDeg), maxRange: num(cm, "maxRange", dc.maxRange),
+      cueSigma: num(cm, "cueSigma", dc.cueSigma),
+    };
+    {
+      const c = m.camera;
+      req(c.widthPx >= 64 && c.widthPx <= 8192 && c.heightPx >= 64 && c.heightPx <= 8192 &&
+          Math.floor(c.widthPx) === c.widthPx && Math.floor(c.heightPx) === c.heightPx,
+          "camera widthPx and heightPx must be whole numbers 64-8192");
+      req(c.hfovDeg >= 1 && c.hfovDeg <= 120, "camera hfovDeg must be 1-120");
+      req(c.rateHz >= 0.2 && c.rateHz <= 50, "camera rateHz must be 0.2-50");
+      req(c.pixelSigma >= 0 && c.gimbalSigmaDeg >= 0 && c.cueSigma >= 0, "camera noise values can't be negative");
+      req(c.minDepressionDeg >= 1 && c.minDepressionDeg <= 89, "camera minDepressionDeg must be 1-89");
+      req(c.maxRange > 0, "camera maxRange must be positive");
+    }
 
     const en = sec(input, "environment");
     m.environment = { gustSigma: num(en, "gustSigma", 0), gustTau: num(en, "gustTau", 3) };
@@ -835,6 +858,108 @@
   // One aircraft's flight, stepped one physics step at a time (mirrors
   // lettuce::Simulation's begin/step/finish). `hooks.before` and
   // `hooks.after` are the team hooks (see simulateTeam).
+  // ---------------------------------------------------------------- camera
+
+  // Mirrors lettuce/camera.hpp: quaternions (w, x, y, z), Hamilton
+  // convention, same operations in the same order as math.hpp.
+  const qmul = (a, b) => [
+    a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+    a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+    a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+    a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]];
+  const qconj = (q) => [q[0], -q[1], -q[2], -q[3]];
+  const qnormalized = (q) => {
+    const n = Math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    return [q[0] / n, q[1] / n, q[2] / n, q[3] / n];
+  };
+  const qrotate = (q, v) => { const r = qmul(qmul(q, [0.0, v.x, v.y, v.z]), qconj(q)); return { x: r[1], y: r[2], z: r[3] }; };
+  const qAxisAngle = (ax, ay, az, angle) => {
+    const n = Math.sqrt(ax * ax + ay * ay + az * az);
+    const s = Math.sin(angle / 2.0) / n;
+    return [Math.cos(angle / 2.0), ax * s, ay * s, az * s];
+  };
+  const vsub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+  const vnorm = (a) => Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+  const OPTICAL_TO_GIMBAL = [0.5, -0.5, 0.5, -0.5];
+  const focalPx = (c) => 0.5 * c.widthPx / Math.tan(deg2rad(c.hfovDeg) / 2.0);
+
+  function attitudeQuat(heading, gamma, bank) {
+    const yaw = qAxisAngle(0, 0, 1, PI / 2.0 - heading);
+    const pitch = qAxisAngle(0, 1, 0, -gamma);
+    const roll = qAxisAngle(1, 0, 0, bank);
+    return qnormalized(qmul(qmul(yaw, pitch), roll));
+  }
+  function cameraQuat(body, pan, tilt) {
+    return qmul(qmul(qmul(body, qAxisAngle(0, 0, 1, -pan)), qAxisAngle(0, 1, 0, tilt)), OPTICAL_TO_GIMBAL);
+  }
+  function pointGimbal(body, from, to) {
+    const d = qrotate(qconj(body), vsub(to, from));
+    return { pan: Math.atan2(-d.y, d.x), tilt: clamp(Math.atan2(-d.z, Math.hypot(d.x, d.y)), deg2rad(-20.0), deg2rad(90.0)) };
+  }
+  // Pixel of a world point, or null if behind the lens or outside the image.
+  function projectToPixel(c, camPos, cam, point) {
+    const p = qrotate(qconj(cam), vsub(point, camPos));
+    if (p.z <= 0.0) return null;
+    const f = focalPx(c);
+    const px = { u: 0.5 * c.widthPx + f * p.x / p.z, v: 0.5 * c.heightPx + f * p.y / p.z };
+    return px.u >= 0.0 && px.u < c.widthPx && px.v >= 0.0 && px.v < c.heightPx ? px : null;
+  }
+  // Pixel and depth of a world point, wherever it is (for drawing).
+  function projectRaw(c, camPos, cam, point) {
+    const p = qrotate(qconj(cam), vsub(point, camPos));
+    const f = focalPx(c);
+    return { u: 0.5 * c.widthPx + f * p.x / p.z, v: 0.5 * c.heightPx + f * p.y / p.z, depth: p.z };
+  }
+  function pixelRay(c, cam, px) {
+    const f = focalPx(c);
+    return qrotate(cam, { x: (px.u - 0.5 * c.widthPx) / f, y: (px.v - 0.5 * c.heightPx) / f, z: 1.0 });
+  }
+  function pixelToGround(c, camPos, cam, px, groundZ) {
+    const r = pixelRay(c, cam, px);
+    if (r.z >= 0.0) return null;
+    const t = (groundZ - camPos.z) / r.z;
+    return { x: camPos.x + t * r.x, y: camPos.y + t * r.y, z: groundZ };
+  }
+  const GROUND_ALT = 0.0;
+  function cameraTruth(cues, c, seed) {
+    const rng = new Rng((seed ^ 0x7A26E7) | 0);
+    return cues.map((q) => {
+      const de = rng.gaussian();
+      const dn = rng.gaussian();
+      return { x: q.x + c.cueSigma * de, y: q.y + c.cueSigma * dn, z: GROUND_ALT };
+    });
+  }
+  const newTrack = () => ({ sumW: 0.0, sumE: 0.0, sumN: 0.0, sightings: 0 });
+  function summarizeTracks(cues, truth, tracks) {
+    return cues.map((q, i) => {
+      const l = { cue: q, truth: truth[i], located: false, sightings: 0, error: 0.0,
+        cueError: Math.hypot(q.x - truth[i].x, q.y - truth[i].y) };
+      const tr = tracks[i];
+      if (tr && tr.sightings > 0) {
+        l.located = true;
+        l.estimate = { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: truth[i].z };
+        l.sightings = tr.sightings;
+        l.error = Math.hypot(l.estimate.x - truth[i].x, l.estimate.y - truth[i].y);
+      }
+      return l;
+    });
+  }
+  // Where the camera's image corners meet the ground (for drawing the
+  // footprint), from a replay frame: compass heading, flight path angle,
+  // bank, pan and tilt in degrees. Corners above the horizon are cut off at
+  // `far` meters.
+  function cameraFootprint(c, pos, headingDeg, gammaDeg, bankDeg, panDeg, tiltDeg, far = 3000) {
+    const cam = cameraQuat(attitudeQuat(deg2rad(headingDeg), deg2rad(gammaDeg), deg2rad(bankDeg)), deg2rad(panDeg), deg2rad(tiltDeg));
+    const corners = [[0, 0], [c.widthPx, 0], [c.widthPx, c.heightPx], [0, c.heightPx]];
+    return corners.map(([u, v]) => {
+      const r = pixelRay(c, cam, { u, v });
+      const h = Math.hypot(r.x, r.y);
+      const t = r.z < 0.0 ? (GROUND_ALT - pos.z) / r.z : Infinity;
+      const k = Math.min(t, h > 0 ? far / h : Infinity);
+      return { x: pos.x + k * r.x, y: pos.y + k * r.y };
+    });
+  }
+
   function makeFlight(m, opts = {}) {
     const P = {
       massKg: m.aircraft.massKg, maxThrustN: m.aircraft.maxThrustN, cd0: m.aircraft.cd0,
@@ -938,11 +1063,69 @@
     let xteSumSq = 0.0, xteCount = 0;
     let i = 0;
 
+    // Camera (mirrors Simulation::cameraStep): its own noise stream.
+    const cc = m.camera;
+    let cues = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
+    let truth = cameraTruth(cues, cc, sc.seed);
+    let tracks = cues.map(newTrack);
+    const cameraRng = new Rng((sc.seed ^ 0x51ED270B) | 0);
+    const cameraEvery = Math.max(1, Math.round(1.0 / (controlDt * cc.rateHz)));
+    const cam = { pan: 0.0, tilt: deg2rad(90.0), aim: -1, seen: 0 };
+    function cameraStep(est) {
+      let aim = -1;
+      const wi = nav.index;
+      if (nav.mode === MODE.Mission && wi < nav.wps.length) {
+        const task = nav.wps[wi].task;
+        aim = task >= 0 ? task : wi;
+        if (aim >= cues.length) aim = -1;
+      }
+      const bodyEst = attitudeQuat(est.heading, est.gamma, est.bank);
+      let pan = 0.0, tilt = deg2rad(90.0);
+      if (aim >= 0) {
+        const tr = tracks[aim], cue = cues[aim];
+        const at = tr.sightings >= 5 ? { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: GROUND_ALT } : { x: cue.x, y: cue.y, z: GROUND_ALT };
+        ({ pan, tilt } = pointGimbal(bodyEst, { x: est.x, y: est.y, z: est.z }, at));
+      }
+      const gs = deg2rad(cc.gimbalSigmaDeg);
+      const panRead = pan + gs * cameraRng.gaussian();
+      const tiltRead = tilt + gs * cameraRng.gaussian();
+      const camTrue = cameraQuat(attitudeQuat(s.heading, s.gamma, s.bank), pan, tilt);
+      const camEst = cameraQuat(bodyEst, panRead, tiltRead);
+      const minSin = Math.sin(deg2rad(cc.minDepressionDeg));
+      const estPos = { x: est.x, y: est.y, z: est.z };
+      const height = est.z - GROUND_ALT;
+      let seen = 0;
+      for (let j = 0; j < truth.length; ++j) {
+        const px = projectToPixel(cc, s, camTrue, truth[j]);
+        if (!px) continue;
+        if (vnorm(vsub(truth[j], s)) > cc.maxRange) continue;
+        const du = cameraRng.gaussian();
+        const dv = cameraRng.gaussian();
+        px.u += cc.pixelSigma * du;
+        px.v += cc.pixelSigma * dv;
+        if (height <= 0.0) continue;
+        const g = pixelToGround(cc, estPos, camEst, px, GROUND_ALT);
+        if (!g) continue;
+        const slant = vnorm(vsub(g, estPos));
+        if (height < slant * minSin) continue;
+        const sigma = slant * slant / height;
+        const w = 1.0 / (sigma * sigma);
+        const tr = tracks[j];
+        tr.sumW += w; tr.sumE += w * g.x; tr.sumN += w * g.y; ++tr.sightings;
+        ++seen;
+      }
+      cam.pan = pan; cam.tilt = tilt; cam.aim = aim; cam.seen = seen;
+    }
+
     const flight = {
       nav, events, result, home, controlDt, baseWind, config: { sc, env },
       finished: false, hooks: {}, observer: null, frame: null,
       linkOk: () => !linkLost,
       state: () => s,
+      setCameraTargets(c, t) { cues = c; truth = t; tracks = cues.map(newTrack); },
+      cameraTracks: () => tracks,
+      cameraCues: () => cues,
+      cameraTruthTargets: () => truth,
     };
     const observe = (fr) => { flight.frame = fr; if (flight.observer) flight.observer(fr); };
 
@@ -984,6 +1167,8 @@
           time: t, state: s, nav: est, wind, targets, wp: nav.index, mode: nav.mode,
           gpsOk: !gpsLost, linkOk: !linkLost, engineOk: !engineFailed && !outOfEnergy, inputs: u, energy: energyJ / capacityJ,
         });
+        if (cc.enabled && k % cameraEvery === 0) cameraStep(est);
+        Object.assign(f, { camPan: cam.pan, camTilt: cam.tilt, camAim: cam.aim, camSeen: cam.seen });
 
         if (nav.outcome !== "running") {
           result.time = t;
@@ -1058,6 +1243,7 @@
       result.waypointsReached = nav.index;
       result.energyLeft = energyJ / capacityJ;
       result.rmsCrossTrack = xteCount > 0 ? Math.sqrt(xteSumSq / xteCount) : 0.0;
+      result.located = cc.enabled ? summarizeTracks(cues, truth, tracks) : [];
       return result;
     };
     return flight;
@@ -1075,7 +1261,8 @@
     return frames.filter((f, i) => i % stride === 0 || i === frames.length - 1);
   }
   const REPLAY_FIELDS = ["t", "e", "n", "alt", "speed", "heading", "bank", "gamma", "throttle", "tgtHeading", "tgtAlt", "tgtSpeed", "wp",
-    "estE", "estN", "estAlt", "sigE", "sigN", "corr", "windE", "windN", "trueWindE", "trueWindN", "mode", "gps", "link", "engine", "energy"];
+    "estE", "estN", "estAlt", "sigE", "sigN", "corr", "windE", "windN", "trueWindE", "trueWindN", "mode", "gps", "link", "engine", "energy",
+    "camPan", "camTilt", "camAim", "camSeen"];
 
   // Recorder (mirrors ReplayRecorder): frames downsampled to `rateHz`.
   function makeRecorder(rateHz, team) {
@@ -1091,7 +1278,8 @@
             r2(rad2deg(st.bank)), r2(rad2deg(st.gamma)), r3(f.inputs.throttle),
             r2(rad2deg(tg.heading)), r2(tg.altitude), r2(tg.airspeed), f.wp,
             r2(nv.x), r2(nv.y), r2(nv.z), r2(nv.sigE), r2(nv.sigN), r3(nv.corrEN), r2(nv.windE), r2(nv.windN),
-            r2(f.wind[0]), r2(f.wind[1]), f.mode, f.gpsOk ? 1 : 0, f.linkOk ? 1 : 0, f.engineOk ? 1 : 0, r4(f.energy)];
+            r2(f.wind[0]), r2(f.wind[1]), f.mode, f.gpsOk ? 1 : 0, f.linkOk ? 1 : 0, f.engineOk ? 1 : 0, r4(f.energy),
+            r2(rad2deg(f.camPan)), r2(rad2deg(f.camTilt)), f.camAim, f.camSeen];
           if (team) row.push(f.target, f.avoid ? 1 : 0, f.heard);
           frames.push(row);
           nextSample += period;
@@ -1112,6 +1300,12 @@
     maxEstError: r2(result.maxEstError), maxCrossTrack: r2(result.maxCrossTrack), rmsCrossTrack: r2(result.rmsCrossTrack),
     navCoverage: result.navChecks ? Math.round((result.navInside / result.navChecks) * 10000) / 10000 : 1,
     energyLeft: r4(result.energyLeft),
+  });
+  const replayCamera = (m, located) => ({
+    enabled: m.camera.enabled, widthPx: m.camera.widthPx, heightPx: m.camera.heightPx, hfovDeg: m.camera.hfovDeg,
+    targets: located.map((l) => Object.assign({
+      cueE: r2(l.cue.x), cueN: r2(l.cue.y), trueE: r2(l.truth.x), trueN: r2(l.truth.y), cueError: r2(l.cueError), sightings: l.sightings,
+    }, l.located ? { estE: r2(l.estimate.x), estN: r2(l.estimate.y), error: r2(l.error) } : {})),
   });
   const replayEvents = (events) => events.map((e) => ({ t: r2(e.t), kind: e.kind, text: e.text }));
 
@@ -1134,6 +1328,7 @@
       result: replayResult(result),
       mission: m,
       waypoints: m.waypoints.map((w) => ({ e: w.e, n: w.n, alt: w.alt, speed: w.speed })),
+      camera: replayCamera(m, result.located),
       events: replayEvents(flight.events),
       fields: REPLAY_FIELDS.slice(),
       frames: thin(rec.frames),
@@ -1341,6 +1536,10 @@
         nav: null, navValid: false, avoiding: false, avoidUntil: -1.0, avoidSign: 1.0, avoidClimb: 0.0, avoidAlt: 0.0, briefed: false,
       };
     });
+    // Camera: every aircraft looks for the same targets (one draw for the team).
+    const camCues = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
+    const camTruth = cameraTruth(camCues, m.camera, m.sensors.seed);
+    for (const a of agents) a.flight.setCameraTargets(camCues, camTruth);
     const available = (a) => !a.flight.finished && (a.flight.nav.mode === MODE.Mission || a.flight.nav.mode === MODE.Hold);
     const route = (a) => {
       const wps = a.plan.map((t) => { const w = m.waypoints[t]; return { x: w.e, y: w.n, z: w.alt, speed: w.speed, label: targetName(t), task: t }; });
@@ -1646,6 +1845,17 @@
 
     const results = agents.map((a) => a.flight.finish());
     for (const r of results) res.time = Math.max(res.time, r.time);
+    // Pool every aircraft's sightings of each target.
+    res.located = [];
+    if (m.camera.enabled) {
+      const pooled = camCues.map(newTrack);
+      for (const a of agents) {
+        a.flight.cameraTracks().forEach((tr, t) => {
+          pooled[t].sumW += tr.sumW; pooled[t].sumE += tr.sumE; pooled[t].sumN += tr.sumN; pooled[t].sightings += tr.sightings;
+        });
+      }
+      res.located = summarizeTracks(camCues, camTruth, pooled);
+    }
     const allVisited = res.visited === nt;
     const success = allVisited && results.every((r) => r.outcome !== "crashed" && r.outcome !== "timeLimit");
     let outcomeText;
@@ -1670,6 +1880,7 @@
       },
       mission: m,
       waypoints: m.waypoints.map((w) => ({ e: w.e, n: w.n, alt: w.alt, speed: w.speed })),
+      camera: replayCamera(m, res.located),
       targets: res.visitedAt.map((v, i) => ({ visitedAt: r2(v), by: res.visitedBy[i] })),
       fields: REPLAY_FIELDS.concat(["target", "avoid", "heard"]),
       vehicles: agents.map((a, i) => ({ name: a.name, result: replayResult(results[i]), events: replayEvents(a.flight.events), frames: thin(a.rec.frames) })),
@@ -1874,7 +2085,7 @@
     return { summary: s, gates, passed: gates.every((x) => x.pass) };
   }
 
-  const api = { simulate, teamPlan, planTeam, improvePlans, countCrossings, dragForce, levelPower, simulateTeam: (m, o) => simulateTeam(normalizeMission(m), o), teamDemo, auctionTasks, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
+  const api = { attitudeQuat, cameraQuat, projectRaw, pixelRay, pointGimbal, projectToPixel, pixelToGround, cameraTruth, cameraFootprint, simulate, teamPlan, planTeam, improvePlans, countCrossings, dragForce, levelPower, simulateTeam: (m, o) => simulateTeam(normalizeMission(m), o), teamDemo, auctionTasks, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Lettuce = api;
 })(typeof window !== "undefined" ? window : globalThis);

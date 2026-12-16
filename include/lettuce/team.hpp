@@ -54,6 +54,7 @@ struct TeamResult {
     int duplicates = 0;              // visits to targets someone had already visited
     std::vector<double> visitedAt;   // per target, first visit time, or -1
     std::vector<int> visitedBy;      // per target, aircraft index, or -1
+    std::vector<LocatedTarget> located;  // camera: per target, every aircraft's sightings pooled
     double allVisitedAt = -1.0;      // s, or -1 if some were never visited
     double time = 0.0;               // s, when the last aircraft finished
     double minSeparation = 1e9;      // m, closest any two airborne aircraft came (3D, truth)

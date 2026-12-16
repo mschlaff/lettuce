@@ -12,6 +12,7 @@
 // a "team" section); --drop sets the chance each radio message is lost;
 // --on V makes the following --fault happen to aircraft V.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +39,25 @@ void usage(const char* argv0) {
                  "       [--team N] [--drop P] [--no-separation] [--on V] [--energy WH]\n";
 }
 
+}  // namespace
+
+namespace {
+// One line on the camera: how many targets were found, and how well.
+void printCamera(const std::vector<lettuce::LocatedTarget>& located) {
+    if (located.empty()) return;
+    int found = 0;
+    double sum = 0.0, worst = 0.0, cueSum = 0.0;
+    for (const lettuce::LocatedTarget& l : located) {
+        cueSum += l.cueError;
+        if (!l.located) continue;
+        ++found;
+        sum += l.error;
+        worst = std::max(worst, l.error);
+    }
+    std::cout << "  camera:            located " << found << " of " << located.size() << " targets";
+    if (found) std::cout << ", mean error " << sum / found << " m, worst " << worst << " m";
+    std::cout << " (reported " << cueSum / static_cast<double>(located.size()) << " m off on average)\n";
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -226,6 +246,7 @@ int main(int argc, char** argv) {
                   << " separation losses under " << mission.team.separation.minDistance << " m)\n"
                   << "  radio:             " << r.messagesDelivered << " of " << r.messagesSent << " messages delivered ("
                   << delivered << "%)\n";
+        printCamera(r.located);
         if (!replayPath.empty()) std::cout << "  replay written to: " << replayPath << '\n';
         return r.success() ? 0 : 2;
     }
@@ -270,6 +291,7 @@ int main(int argc, char** argv) {
               << "  energy left:       " << 100.0 * r.energyLeft << "%\n"
               << "  final position:    E " << s.pos.x << ", N " << s.pos.y << ", alt " << s.pos.z
               << " m\n";
+    printCamera(r.located);
     if (!csvPath.empty()) std::cout << "  log written to:    " << csvPath << '\n';
     if (!replayPath.empty()) {
         std::cout << "  replay written to: " << replayPath << '\n';

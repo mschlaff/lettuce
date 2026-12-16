@@ -70,6 +70,72 @@ void Simulation::begin(std::ostream* csv) {
     xteSumSq_ = 0.0;
     xteCount_ = 0;
     stepIndex_ = 0;
+
+    // Camera: its own noise stream, so turning it on changes nothing else.
+    if (!cameraTargetsSet_) {
+        cues_.clear();
+        for (const Waypoint& w : nav_.waypoints()) cues_.push_back(w.pos);
+        truth_ = cameraTruth(cues_, cfg_.camera, sc.seed);
+    }
+    tracks_.assign(cues_.size(), TargetTrack{});
+    cameraRng_ = Rng(sc.seed ^ 0x51ED270Bu);
+    cameraEvery_ = std::max(1L, std::lround(1.0 / (controlDt_ * cfg_.camera.rateHz)));
+    f_.camTilt = deg2rad(90.0);
+}
+
+// One camera frame. The gimbal points at the target being flown to (at the
+// best estimate once there are a few sightings, otherwise at the cue), from
+// where the flight software believes the aircraft is. Every target in the
+// image (seen from the TRUE pose) gives a noisy pixel, which is projected
+// back to the ground with the BELIEVED pose: see camera.hpp.
+void Simulation::cameraStep(const NavState& nav, Frame& f) {
+    const CameraConfig& cc = cfg_.camera;
+    int aim = -1;
+    const std::size_t wi = nav_.currentIndex();
+    if (nav_.mode() == FlightMode::Mission && wi < nav_.waypoints().size()) {
+        const int task = nav_.waypoints()[wi].task;
+        aim = task >= 0 ? task : static_cast<int>(wi);
+        if (aim >= static_cast<int>(cues_.size())) aim = -1;
+    }
+    const Quat bodyEst = attitudeQuat(nav.heading, nav.gamma, nav.bank);
+    double pan = 0.0, tilt = deg2rad(90.0);  // nothing to look at: straight down
+    if (aim >= 0) {
+        const TargetTrack& tr = tracks_[static_cast<std::size_t>(aim)];
+        const Vec3& cue = cues_[static_cast<std::size_t>(aim)];
+        const Vec3 at = tr.sightings >= 5 ? Vec3{tr.e(), tr.n(), cc.groundAlt} : Vec3{cue.x, cue.y, cc.groundAlt};
+        pointGimbal(bodyEst, nav.pos, at, pan, tilt);
+    }
+    // The gimbal holds the commanded angles; its encoders read them with noise.
+    const double gs = deg2rad(cc.gimbalSigmaDeg);
+    const double panRead = pan + gs * cameraRng_.gaussian();
+    const double tiltRead = tilt + gs * cameraRng_.gaussian();
+    const AircraftState& s = ac_.state();
+    const Quat camTrue = cameraQuat(ac_.attitude(), pan, tilt);
+    const Quat camEst = cameraQuat(bodyEst, panRead, tiltRead);
+    const double minSin = std::sin(deg2rad(cc.minDepressionDeg));
+    const double height = nav.pos.z - cc.groundAlt;
+    int seen = 0;
+    for (std::size_t i = 0; i < truth_.size(); ++i) {
+        Pixel px;
+        if (!projectToPixel(cc, s.pos, camTrue, truth_[i], px)) continue;
+        if ((truth_[i] - s.pos).norm() > cc.maxRange) continue;
+        const double du = cameraRng_.gaussian();
+        const double dv = cameraRng_.gaussian();
+        px.u += cc.pixelSigma * du;
+        px.v += cc.pixelSigma * dv;
+        Vec3 g;
+        if (height <= 0.0 || !pixelToGround(cc, nav.pos, camEst, px, cc.groundAlt, g)) continue;
+        const double slant = (g - nav.pos).norm();
+        if (height < slant * minSin) continue;
+        // Ground error ~ slant^2 / height per radian of pointing error.
+        const double sigma = slant * slant / height;
+        tracks_[i].add(g.x, g.y, 1.0 / (sigma * sigma));
+        ++seen;
+    }
+    f.camPan = pan;
+    f.camTilt = tilt;
+    f.camAim = aim;
+    f.camSeen = seen;
 }
 
 bool Simulation::step() {
@@ -140,6 +206,7 @@ bool Simulation::step() {
         f.linkOk = !linkLost_;
         f.engineOk = !engineFailed_ && !outOfEnergy_;
         f.energy = energyJ_ / capacityJ_;
+        if (cfg_.camera.enabled && k % cameraEvery_ == 0) cameraStep(nav, f);
 
         if (nav_.done()) {
             r_.time = t;
@@ -234,6 +301,7 @@ SimResult Simulation::finish() {
     r.outcomeText = r.events.back().text;
     r.waypointsReached = nav_.reachedCount();
     r.energyLeft = energyJ_ / capacityJ_;
+    if (cfg_.camera.enabled) r.located = summarizeTracks(cues_, truth_, tracks_);
     r.rmsCrossTrack = xteCount_ > 0 ? std::sqrt(xteSumSq_ / static_cast<double>(xteCount_)) : 0.0;
     return r;
 }

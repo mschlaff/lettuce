@@ -200,6 +200,29 @@ MissionSpec parseMission(const std::string& text) {
     sc.baroBias = sn.number("baroBias", sc.baroBias);
     sc.attitudeSigmaDeg = sn.number("attitudeSigmaDeg", sc.attitudeSigmaDeg);
 
+    const JsonValue& camSec = section(root, "camera");
+    CameraConfig& cc = m.sim.camera;
+    cc.enabled = camSec.boolean("enabled", cc.enabled);
+    const double widthPx = camSec.number("widthPx", cc.widthPx), heightPx = camSec.number("heightPx", cc.heightPx);
+    require(widthPx >= 64 && widthPx <= 8192 && heightPx >= 64 && heightPx <= 8192 &&
+                std::floor(widthPx) == widthPx && std::floor(heightPx) == heightPx,
+            "camera widthPx and heightPx must be whole numbers 64-8192");
+    cc.widthPx = static_cast<int>(widthPx);
+    cc.heightPx = static_cast<int>(heightPx);
+    cc.hfovDeg = camSec.number("hfovDeg", cc.hfovDeg);
+    cc.rateHz = camSec.number("rateHz", cc.rateHz);
+    cc.pixelSigma = camSec.number("pixelSigma", cc.pixelSigma);
+    cc.gimbalSigmaDeg = camSec.number("gimbalSigmaDeg", cc.gimbalSigmaDeg);
+    cc.minDepressionDeg = camSec.number("minDepressionDeg", cc.minDepressionDeg);
+    cc.maxRange = camSec.number("maxRange", cc.maxRange);
+    cc.cueSigma = camSec.number("cueSigma", cc.cueSigma);
+    require(cc.hfovDeg >= 1.0 && cc.hfovDeg <= 120.0, "camera hfovDeg must be 1-120");
+    require(cc.rateHz >= 0.2 && cc.rateHz <= 50.0, "camera rateHz must be 0.2-50");
+    require(cc.pixelSigma >= 0.0 && cc.gimbalSigmaDeg >= 0.0 && cc.cueSigma >= 0.0,
+            "camera noise values can't be negative");
+    require(cc.minDepressionDeg >= 1.0 && cc.minDepressionDeg <= 89.0, "camera minDepressionDeg must be 1-89");
+    require(cc.maxRange > 0.0, "camera maxRange must be positive");
+
     const JsonValue& en = section(root, "environment");
     m.sim.environment.gustSigma = en.number("gustSigma", 0.0);
     m.sim.environment.gustTau = en.number("gustTau", 3.0);
@@ -395,6 +418,12 @@ std::string missionToJson(const MissionSpec& m, int indent) {
       << ", \"headingBiasDeg\": " << sc.headingBiasDeg << ", \"airspeedSigma\": " << sc.airspeedSigma
       << ", \"baroSigma\": " << sc.baroSigma << ", \"baroBias\": " << sc.baroBias
       << ", \"attitudeSigmaDeg\": " << sc.attitudeSigmaDeg << "},\n";
+    const CameraConfig& cc = m.sim.camera;
+    o << i1 << "\"camera\": {\"enabled\": " << (cc.enabled ? "true" : "false")
+      << ", \"widthPx\": " << cc.widthPx << ", \"heightPx\": " << cc.heightPx << ", \"hfovDeg\": " << cc.hfovDeg
+      << ", \"rateHz\": " << cc.rateHz << ", \"pixelSigma\": " << cc.pixelSigma
+      << ", \"gimbalSigmaDeg\": " << cc.gimbalSigmaDeg << ", \"minDepressionDeg\": " << cc.minDepressionDeg
+      << ", \"maxRange\": " << cc.maxRange << ", \"cueSigma\": " << cc.cueSigma << "},\n";
     o << i1 << "\"environment\": {\"gustSigma\": " << m.sim.environment.gustSigma
       << ", \"gustTau\": " << m.sim.environment.gustTau << "},\n";
     const FailsafeConfig& f = m.failsafe;

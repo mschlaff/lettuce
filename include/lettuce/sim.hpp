@@ -17,6 +17,7 @@
 
 #include "lettuce/aircraft.hpp"
 #include "lettuce/autopilot.hpp"
+#include "lettuce/camera.hpp"
 #include "lettuce/ekf.hpp"
 #include "lettuce/navigator.hpp"
 #include "lettuce/rng.hpp"
@@ -48,6 +49,7 @@ struct SimConfig {
     Integrator integrator = Integrator::RK4;
     SensorConfig sensors;
     EnvironmentConfig environment;
+    CameraConfig camera;
     std::vector<Fault> faults;
 };
 
@@ -70,6 +72,11 @@ struct Frame {
     bool avoiding = false;     // turning away from traffic
     unsigned heard = 0;        // bit j set: heard from aircraft j in the last second
     double energy = 1.0;       // fraction of the energy left
+    // Camera (held between camera frames).
+    double camPan = 0.0;       // rad, true gimbal pan, clockwise from the nose
+    double camTilt = 0.0;      // rad, true gimbal tilt below the horizon
+    int camAim = -1;           // target the camera is pointed at, or -1
+    int camSeen = 0;           // targets located in the last camera frame
 };
 
 using FrameObserver = std::function<void(const Frame&)>;
@@ -92,6 +99,7 @@ struct SimResult {
     long navInside = 0;
     double navCoverage() const { return navChecks ? static_cast<double>(navInside) / static_cast<double>(navChecks) : 1.0; }
     double energyLeft = 1.0;     // fraction of the energy left at the end
+    std::vector<LocatedTarget> located;  // camera: one per target
     std::vector<SimEvent> events;
 };
 
@@ -128,6 +136,18 @@ public:
     SimResult finish();
 
     void setHooks(ControlHooks hooks) { hooks_ = std::move(hooks); }
+    // Camera targets: where they were reported (cues) and where they really
+    // are. By default (if not set before begin()) the waypoints, with the
+    // truth drawn from cameraTruth(). Waypoints with a task id look at that
+    // target; others at their own index.
+    void setCameraTargets(std::vector<Vec3> cues, std::vector<Vec3> truth) {
+        cues_ = std::move(cues);
+        truth_ = std::move(truth);
+        cameraTargetsSet_ = true;
+    }
+    const std::vector<TargetTrack>& cameraTracks() const { return tracks_; }
+    const std::vector<Vec3>& cameraCues() const { return cues_; }
+    const std::vector<Vec3>& cameraTruthTargets() const { return truth_; }
     bool finished() const { return finished_; }
     bool linkOk() const { return !linkLost_; }
     double time() const { return r_.time; }
@@ -173,6 +193,13 @@ private:
     ControlInputs u_;
     double xteSumSq_ = 0.0;
     long xteCount_ = 0;
+    // Camera.
+    void cameraStep(const NavState& nav, Frame& f);
+    bool cameraTargetsSet_ = false;
+    std::vector<Vec3> cues_, truth_;
+    std::vector<TargetTrack> tracks_;
+    Rng cameraRng_;
+    long cameraEvery_ = 1;
 };
 
 }  // namespace lettuce

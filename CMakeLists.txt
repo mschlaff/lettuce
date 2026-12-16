@@ -21,6 +21,7 @@ add_library(lettuce_core
   src/json.cpp
   src/mission.cpp
   src/sensors.cpp
+  src/camera.cpp
   src/ekf.cpp
   src/montecarlo.cpp
   src/team.cpp
