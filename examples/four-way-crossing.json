@@ -1,6 +1,6 @@
 {
   "format": "lettuce/mission@1",
-  "name": "Team: four-way crossing",
+  "name": "Team: four-way crossing (each aircraft assigned its own target)",
   "origin": {
     "lat": 34.921944,
     "lon": -117.8275,
@@ -41,25 +41,29 @@
       "e": -45,
       "n": 0,
       "alt": 120,
-      "speed": 30
+      "speed": 30,
+      "vehicle": 1
     },
     {
       "e": 0,
       "n": 45,
       "alt": 120,
-      "speed": 30
+      "speed": 30,
+      "vehicle": 2
     },
     {
       "e": 45,
       "n": 0,
       "alt": 120,
-      "speed": 30
+      "speed": 30,
+      "vehicle": 3
     },
     {
       "e": 0,
       "n": -45,
       "alt": 120,
-      "speed": 30
+      "speed": 30,
+      "vehicle": 4
     }
   ],
   "team": {

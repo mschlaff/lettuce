@@ -833,6 +833,96 @@ TEST(auction_shares_targets_by_shortest_resulting_route) {
     CHECK(pair[0].plan.size() == 2 && pair[1].plan.size() == 2);
 }
 
+TEST(route_improvement_untangles_and_shortens_plans) {
+    // On random problems, local search after the greedy auction removes
+    // nearly all crossings and never makes the plans worse.
+    Rng rng(11);
+    int crossBefore = 0, crossAfter = 0;
+    for (int k = 0; k < 150; ++k) {
+        const int nv = 2 + static_cast<int>(rng.uniform() * 4.0), nt = 4 + static_cast<int>(rng.uniform() * 10.0);
+        std::vector<Vec3> tp;
+        for (int i = 0; i < nt; ++i) tp.push_back({6000.0 * rng.uniform() - 3000.0, 6000.0 * rng.uniform() - 3000.0, 0.0});
+        std::vector<Bidder> b;
+        for (int i = 0; i < nv; ++i) {
+            const Vec3 h{2000.0 * rng.uniform() - 1000.0, 2000.0 * rng.uniform() - 1000.0, 0.0};
+            b.push_back({h, h, {}, i});
+        }
+        std::vector<int> all;
+        for (int i = 0; i < nt; ++i) all.push_back(i);
+        auctionTasks(b, all, tp);
+        double longest0 = 0.0;
+        for (const Bidder& x : b) longest0 = std::max(longest0, planLength(x, tp));
+        crossBefore += countCrossings(b, tp);
+        improvePlans(b, tp);
+        crossAfter += countCrossings(b, tp);
+        double longest1 = 0.0;
+        std::size_t assigned = 0;
+        for (const Bidder& x : b) {
+            longest1 = std::max(longest1, planLength(x, tp));
+            assigned += x.plan.size();
+        }
+        CHECK(assigned == static_cast<std::size_t>(nt));     // nothing lost or duplicated
+        CHECK(longest1 <= longest0 * 1.15);                  // finishing time not traded away
+    }
+    std::cout << "  route crossings " << crossBefore << " after the greedy auction, " << crossAfter << " after local search\n";
+    CHECK(crossAfter * 10 < crossBefore);
+    // One aircraft flying along a line of targets listed out of order (ending
+    // beyond them): it visits them nearest first.
+    Bidder line{{0, 0, 0}, {0, 5000, 0}, {2, 0, 3, 1}, 0};
+    const std::vector<Vec3> pts = {{0, 1000, 0}, {0, 2000, 0}, {0, 3000, 0}, {0, 4000, 0}};
+    improveRoute(line, pts);
+    CHECK(line.plan == std::vector<int>({0, 1, 2, 3}));
+}
+
+TEST(assigned_targets_stay_with_their_aircraft_until_it_drops_out) {
+    // Two targets right next to UAV-1 but assigned to UAV-2: UAV-2 gets them.
+    std::vector<Vec3> tp = {{0, 500, 0}, {100, 600, 0}, {5000, 500, 0}};
+    std::vector<Bidder> b = {{{0, 0, 0}, {0, 0, 0}, {}, 0}, {{5000, 0, 0}, {5000, 0, 0}, {}, 1}};
+    const std::vector<int> pins = {1, 1, -1};
+    auctionTasks(b, {0, 1, 2}, tp, pins);
+    improvePlans(b, tp, pins);
+    CHECK(std::count(b[1].plan.begin(), b[1].plan.end(), 0) == 1 && std::count(b[1].plan.begin(), b[1].plan.end(), 1) == 1);
+    // Assigning any one demo target to any aircraft still shares out the work:
+    // nobody sits idle, and the mission takes at most a little longer.
+    const MissionSpec demo = MissionSpec::teamDemo(3);
+    std::vector<Vec3> dp;
+    for (const Waypoint& w : demo.waypoints) dp.push_back(w.pos);
+    auto launchPlan = [&](const std::vector<int>& pp) {
+        std::vector<Bidder> bs;
+        for (const auto& v : demo.team.vehicles) bs.push_back({v.start, v.start, {}, static_cast<int>(bs.size())});
+        planTeam(bs, dp, pp);
+        return bs;
+    };
+    double freeLongest = 0.0;
+    for (const Bidder& x : launchPlan({})) freeLongest = std::max(freeLongest, planLength(x, dp));
+    double worst = 0.0;
+    for (std::size_t t = 0; t < dp.size(); ++t) {
+        for (int v = 0; v < 3; ++v) {
+            std::vector<int> pp(dp.size(), -1);
+            pp[t] = v;
+            const std::vector<Bidder> bs = launchPlan(pp);
+            double longest = 0.0;
+            for (const Bidder& x : bs) {
+                CHECK(!x.plan.empty());
+                longest = std::max(longest, planLength(x, dp));
+            }
+            CHECK(std::count(bs[static_cast<std::size_t>(v)].plan.begin(), bs[static_cast<std::size_t>(v)].plan.end(), static_cast<int>(t)) == 1);
+            worst = std::max(worst, longest / freeLongest);
+        }
+    }
+    std::printf("  one assigned target: longest route at most %.2fx the unassigned plan\n", worst);
+    CHECK(worst < 1.3);
+    // In flight: UAV-2 loses its engine, so its assigned targets go to UAV-1.
+    MissionSpec m = MissionSpec::teamDemo(2);
+    for (Waypoint& w : m.waypoints) w.vehicle = 2;
+    Fault f{Fault::Type::EngineOut, 40.0, 0.0};
+    f.vehicle = 2;
+    m.sim.faults.push_back(f);
+    const TeamResult r = TeamSimulation(m).run();
+    CHECK(r.allVisited() && r.reallocations > 0);
+    CHECK(std::count(r.visitedBy.begin(), r.visitedBy.end(), 0) > 0);
+}
+
 TEST(team_demo_shares_the_targets_and_completes) {
     const MissionSpec m = MissionSpec::teamDemo(3);
     const TeamResult r = TeamSimulation(m).run();
@@ -1002,8 +1092,9 @@ TEST(crowded_random_teams_finish_and_keep_apart) {
 }
 
 TEST(four_way_crossing_needs_traffic_avoidance) {
-    // Four aircraft on the compass points, targets 45 m short of the middle:
-    // the auction can't separate them, so traffic avoidance has to.
+    // Four aircraft on the compass points, each assigned the target 45 m short
+    // of the middle on its side: they must all meet there, so traffic
+    // avoidance has to keep them apart.
     MissionSpec m = MissionSpec::teamDemo(4);
     const double pts[4][3] = {{-2000, 0, 90}, {0, 2000, 180}, {2000, 0, 270}, {0, -2000, 0}};
     m.waypoints.clear();
@@ -1011,6 +1102,7 @@ TEST(four_way_crossing_needs_traffic_avoidance) {
         m.team.vehicles[static_cast<std::size_t>(i)].start = {pts[i][0], pts[i][1], 120.0};
         m.team.vehicles[static_cast<std::size_t>(i)].headingDeg = pts[i][2];
         m.waypoints.push_back({{pts[i][0] * 0.0225, pts[i][1] * 0.0225, 120.0}, 30.0});
+        m.waypoints.back().vehicle = i + 1;   // each aircraft must visit the target on its side
     }
     const TeamResult with = TeamSimulation(m).run();
     m.team.separation.enabled = false;

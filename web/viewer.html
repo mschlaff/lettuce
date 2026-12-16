@@ -181,6 +181,9 @@
   .edit-wps .ops { grid-area: ops; justify-content: flex-end; }
   .edit-wps label:nth-of-type(1) { grid-area: alt; }
   .edit-wps label:nth-of-type(2) { grid-area: spd; }
+  .edit-wps li.team { grid-template-areas: "id ops" "alt spd" "veh veh"; }
+  .edit-wps label.veh { grid-area: veh; }
+  .edit-wps label.veh select { font: 500 14px var(--sans, inherit); }
   .edit-wps li.sel { background: rgba(240,169,59,.10); outline: 1px solid rgba(240,169,59,.5); }
   .edit-wps .id { font: 600 15px var(--cond); color: var(--plan); cursor: pointer; }
   .edit-wps label { display: grid; font-size: 11px; color: var(--dim); }
@@ -753,16 +756,16 @@
       m.team.comms.dropRate = 0.5; m.faults = [{ type: "linkLoss", start: 50, duration: 0, vehicle: 1 }]; return m; } },
     { name: "Team: four-way crossing (traffic avoidance)", make: () => crossingTeam() },
   ];
-  // Four aircraft 2 km out on the compass points, each with a target 60 m
-  // short of the middle: they all meet there at once. Turn traffic
-  // avoidance off to see how close they come without it.
+  // Four aircraft 2 km out on the compass points, each assigned the target
+  // 45 m short of the middle on its side: they all meet there at once. Turn
+  // traffic avoidance off to see how close they come without it.
   function crossingTeam() {
     const m = Sim.teamDemo(4);
     m.name = "Team: four-way crossing";
-    const d = 2000, off = 60;
+    const d = 2000, off = 45;
     m.team.vehicles = [[-d, 0, 90], [0, d, 180], [d, 0, 270], [0, -d, 0]]
       .map(([e, n, h], i) => ({ name: `UAV-${i + 1}`, e, n, alt: 120, headingDeg: h, speed: 30 }));
-    m.waypoints = [[-off, 0], [0, off], [off, 0], [0, -off]].map(([e, n]) => ({ e, n, alt: 120, speed: 30 }));
+    m.waypoints = [[-off, 0], [0, off], [off, 0], [0, -off]].map(([e, n], i) => ({ e, n, alt: 120, speed: 30, vehicle: i + 1 }));
     m.start = { e: -d, n: 0, alt: 120, headingDeg: 90, speed: 30 };
     return m;
   }
@@ -1568,8 +1571,22 @@
     const team = isTeam(plan);
     if (!team) drawRoute(ctx, home, plan.waypoints, 0.8);
     const homeWp = drawHome(ctx, home, team ? [] : plan.waypoints, drag && drag.kind === "home");
-    plan.waypoints.forEach((w, i) => drawWaypoint(ctx, w, i, i === selWp ? "selected" : "", homeWp, `${Math.round(w.alt)} m, ${Math.round(w.speed)} m/s`, team ? `T${i + 1}` : ""));
+    plan.waypoints.forEach((w, i) => drawWaypoint(ctx, w, i, i === selWp ? "selected" : "", homeWp,
+      team && w.vehicle && plan.team.vehicles[w.vehicle - 1] ? `${Math.round(w.alt)} m, for ${plan.team.vehicles[w.vehicle - 1].name}` : `${Math.round(w.alt)} m, ${Math.round(w.speed)} m/s`, team ? `T${i + 1}` : ""));
     // start aircraft
+    if (team && planRoutes) {
+      // Each aircraft's planned route: launch, its targets in order, back home.
+      ctx.setLineDash([7, 6]); ctx.lineWidth = 1.6; ctx.strokeStyle = "rgba(143,212,107,.55)";
+      plan.team.vehicles.forEach((v, k) => {
+        const plan_ = planRoutes[k] || [];
+        ctx.beginPath();
+        let [x, y] = toScreen(v.e, v.n); ctx.moveTo(x, y);
+        for (const ti of plan_) { const w = plan.waypoints[ti]; [x, y] = toScreen(w.e, w.n); ctx.lineTo(x, y); }
+        [x, y] = toScreen(v.e, v.n); ctx.lineTo(x, y);
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+    }
     if (team) {
       plan.team.vehicles.forEach((v) => {
         drawAircraft(ctx, { e: v.e, n: v.n, heading: v.headingDeg, bank: 0, speed: v.speed }, C.friendly, "", "");
@@ -1949,6 +1966,7 @@
     else if ((id === "wSpeed" || id === "wSpeedRange") && ok) { plan.wind.speed = v; $(id === "wSpeed" ? "wSpeedRange" : "wSpeed").value = v; drawDial(); }
     else if (id === "wFrom" && ok) { plan.wind.fromDeg = ((v % 360) + 360) % 360; drawDial(); }
     else if (el.dataset.wp != null && ok) { plan.waypoints[+el.dataset.wp][el.dataset.k] = v; }
+    else if (el.dataset.wveh != null) { const w = plan.waypoints[+el.dataset.wveh]; if (+el.value) w.vehicle = +el.value; else delete w.vehicle; }
     else return;
     planChanged(false);
   }
@@ -1973,6 +1991,7 @@
     if (n < 2) {
       if (plan.team) plan.team = null;
       plan.faults.forEach((f) => (f.vehicle = 1));
+      plan.waypoints.forEach((w) => delete w.vehicle);
       teamSig = teamSignature();
       return;
     }
@@ -1983,6 +2002,7 @@
       alt: plan.start.alt, headingDeg: plan.start.headingDeg, speed: plan.start.speed,
     }));
     plan.faults.forEach((f) => { if (!(f.vehicle >= 1 && f.vehicle <= n)) f.vehicle = 1; });
+    plan.waypoints.forEach((w) => { if (w.vehicle > n) delete w.vehicle; });
     teamSig = teamSignature();
   }
   function syncTeamForms() {
@@ -2009,14 +2029,16 @@
   }
 
   function renderPlanList() {
+    const team = isTeam(plan);
     $("editWps").innerHTML = plan.waypoints.map((w, i) => `
-      <li class="${i === selWp ? "sel" : ""}" data-row="${i}">
-        <span class="id" data-pick="${i}">${isTeam(plan) ? "T" : "WP"}${i + 1}</span>
+      <li class="${i === selWp ? "sel" : ""}${team ? " team" : ""}" data-row="${i}">
+        <span class="id" data-pick="${i}">${team ? "T" : "WP"}${i + 1}</span>
         <label>Alt (m)<input type="number" step="5" data-wp="${i}" data-k="alt" value="${+w.alt}"></label>
         <label>Speed (m/s)<input type="number" step="0.5" data-wp="${i}" data-k="speed" value="${+w.speed}"></label>
+        ${team ? `<label class="veh">Assigned to<select data-wveh="${i}"><option value="0">Any aircraft (the team decides)</option>${plan.team.vehicles.map((v, k) => `<option value="${k + 1}"${(w.vehicle || 0) === k + 1 ? " selected" : ""}>${esc(v.name)}</option>`).join("")}</select></label>` : ""}
         <span class="ops">
-          <button class="btn icon" type="button" data-op="up" data-i="${i}" aria-label="Move WP${i + 1} earlier" ${i ? "" : "disabled"}>↑</button>
-          <button class="btn icon" type="button" data-op="down" data-i="${i}" aria-label="Move WP${i + 1} later" ${i < plan.waypoints.length - 1 ? "" : "disabled"}>↓</button>
+          ${team ? "" : `<button class="btn icon" type="button" data-op="up" data-i="${i}" aria-label="Move WP${i + 1} earlier" ${i ? "" : "disabled"}>↑</button>
+          <button class="btn icon" type="button" data-op="down" data-i="${i}" aria-label="Move WP${i + 1} later" ${i < plan.waypoints.length - 1 ? "" : "disabled"}>↓</button>`}
           <button class="btn icon" type="button" data-op="del" data-i="${i}" aria-label="Delete WP${i + 1}">✕</button>
         </span>
       </li>`).join("");
@@ -2241,10 +2263,17 @@
     return d;
   }
 
+  // The routes the team would agree at launch, previewed on the map.
+  let planRoutes = null;
+  function updatePlanRoutes() {
+    try { planRoutes = isTeam(plan) ? Sim.teamPlan(plan) : null; } catch { planRoutes = null; }
+  }
+
   function planChanged(full) {
     $("planErr").textContent = "";
     // Moving or turning the launch point moves the whole team's launch line.
     if (isTeam(plan) && teamSignature() !== teamSig) layoutTeam(plan.team.vehicles.length);
+    updatePlanRoutes();
     const d = planDistance();
     let est = 0, e = plan.start.e, n = plan.start.n;
     for (const w of plan.waypoints) { est += Math.hypot(w.e - e, w.n - n) / Math.max(w.speed, 1); e = w.e; n = w.n; }

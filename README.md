@@ -32,7 +32,7 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 | **Team of 3** sharing 8 targets | all 8 visited by 2:27, no target visited twice, aircraft never closer than 250 m |
 | Team of 3, **engine failure** on UAV-2 at 0:45 | the other two take over its 3 targets; all 8 visited by 3:23 |
 | Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:18 |
-| **Four-way crossing**: 4 aircraft meet in the middle | closest approach 97 m with traffic avoidance (and 45 m apart vertically), **12 m** without |
+| **Four-way crossing**: 4 aircraft meet in the middle | each aircraft assigned the target across from it: closest approach 186 m with traffic avoidance, **12 m** without |
 
 The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise and every dropped radio message.
 
@@ -438,12 +438,26 @@ Each aircraft broadcasts its estimated position and velocity, what it is doing, 
 
 ### Sharing the targets
 
-- **At launch,** every aircraft runs the same auction on the same information, so they agree without talking. Targets go out one at a time, each to the aircraft that can add it with the **shortest resulting route**, including the trip home. That keeps the workload even and keeps routes from crossing.
+- **At launch,** every aircraft runs the same planner on the same information, so they agree without talking. First an auction: targets go out one at a time, each to the aircraft that can add it with the **shortest resulting route**, including the trip home. Then the plans are improved (below).
 - **When an aircraft drops out** (says it's turning for home or gliding, or its radio has failed in range), its targets are no longer covered. After 2 s, the remaining aircraft re-auction them among themselves. Each one runs the same auction and takes only what it wins.
 - **When two aircraft plan the same target** (lost messages can cause this), whoever would get there first keeps it.
 - **If a target stays unclaimed** for 6 s, because lost messages left the aircraft with different pictures, the first aircraft to notice takes it.
 
 In 120 random team missions (2–6 aircraft, up to 50% radio loss, random failures, including a 5 km radio range), two aircraft only ever head for the same target briefly when one of them has a radio failure: its target is shared out, and when its radio recovers it takes a few seconds to hear and back off.
+
+### Improving the routes
+
+The auction alone is greedy: each choice is the best one at that moment and is never revisited. A target given away early can turn out to be far better for another aircraft once later targets are placed, and a route built one insertion at a time can double back on itself. That is why aircraft sometimes passed a near target to fly to a far one, and why routes crossed.
+
+So after every auction, the plans go through a local search until no move helps:
+
+- **Within a route:** reverse a stretch of it (2-opt, which undoes any place the route crosses itself), or move one target to a better spot.
+- **Between aircraft:** move a target, or a run of up to three neighbouring targets, to another aircraft; swap two targets; or swap the ends of two routes.
+
+A move is kept only if it lowers *longest route + 0.25 × total distance + a penalty for each place two routes cross* (half an average leg each), and never lets the longest route grow by more than 5%. So the mission finishes as soon as it can, no distance is wasted, and the team doesn't untangle a crossing by handing one aircraft all the work. On 400 random problems this cuts crossings from 229 to 2 and the longest route by 6%. On small problems where the best plan can be found by trying every assignment, the longest route comes within 3% of it on average. Each aircraft also re-runs the in-route search on its own plan whenever the plan changes in flight.
+
+**Assigned targets:** a target can be given to one aircraft (`"vehicle": 2` on the waypoint, or **Assigned to** in the planner). The planner never moves it to another aircraft, unless that aircraft drops out. An assignment can push the greedy auction into a lopsided start (one aircraft ends up with everything), so with assignments the planner also starts from the unassigned plan, gives its routes to the aircraft that fit the assignments, and keeps whichever result is better. The planner draws each aircraft's planned route as a dashed line, so you can see the plan before you fly it.
+
 - **An aircraft with nothing left to do** circles its launch point at its own altitude in a holding stack, ready to help, until it knows every target is done.
 
 ### Traffic avoidance
@@ -453,7 +467,7 @@ Each aircraft predicts where its teammates will be from their last message and f
 - **Who gives way:** the higher-numbered aircraft, or both when they're head-on or less than 5 s apart. A gliding aircraft never has to.
 - **How:** it turns 45° off its course to whichever side opens the miss distance more, and climbs or descends 45 m away from the other aircraft, until the conflict has passed.
 
-The auction already keeps most routes apart, so traffic avoidance is the last line of defense. In the four-way crossing, where four aircraft have to meet in the middle, it turns a 12 m near miss into a pass 97 m apart, with 45 m of vertical separation. In 80 random crowded missions in the test suite (3–6 aircraft in a 2.4 km square, up to 60% radio loss, random failures), it raises the closest approach from 19 m to 35 m and cuts separation losses from 16 to 11. The remaining close calls are aircraft turning hard at a target, which a straight-line prediction can't see coming.
+The auction already keeps most routes apart, so traffic avoidance is the last line of defense. In the four-way crossing, where four aircraft have to meet in the middle, (each aircraft is assigned the target across from it, so the planner can't simply untangle them), it turns a 12 m near miss into a pass 186 m apart. In 80 random crowded missions in the test suite (3–6 aircraft in a 2.4 km square, up to 60% radio loss, random failures), it raises the closest approach from 19 m to 43 m and cuts separation losses from 16 to 7. The remaining close calls are aircraft turning hard at a target, which a straight-line prediction can't see coming.
 
 Running a team from the command line:
 
@@ -471,7 +485,7 @@ Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
 ```bash
 cmake -S . -B build
 cmake --build build -j
-./build/lettuce_tests               # 58 tests
+./build/lettuce_tests               # 60 tests
 ./build/lettuce_mc --runs 300       # Monte Carlo batch with pass/fail gates
 ./build/lettuce --csv run.csv       # fly the demo mission and log telemetry
 python3 tools/plot_run.py run.csv   # plot it, with the EKF estimate (needs matplotlib)
@@ -522,13 +536,13 @@ Mission files use the `lettuce/mission@1` JSON format. Every section is optional
 }
 ```
 
-A `team` section makes it a team mission: the waypoints become targets, and each fault takes a `vehicle` number (1-based):
+A `team` section makes it a team mission: the waypoints become targets, and each fault, and optionally each target, takes a `vehicle` number (1-based):
 
 ```json
 "team": {
   "vehicles": [{"name": "UAV-1", "e": 0, "n": 0, "alt": 100, "headingDeg": 0}, {"name": "UAV-2", "e": 250, "n": 0, "alt": 100}],
-  "comms": {"rateHz": 2, "range": 5000, "dropRate": 0.1, "lostAfter": 5},
-  "separation": {"enabled": true, "minDistance": 120, "verticalBuffer": 30, "lookahead": 20, "turnDeg": 45},
+  "comms": {"rateHz": 2, "range": 20000, "dropRate": 0.1, "lostAfter": 5},
+  "separation": {"enabled": true, "minDistance": 120, "verticalBuffer": 30, "lookahead": 30, "turnDeg": 45},
   "reallocateAfter": 2
 }
 ```
@@ -537,7 +551,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 
 ### Testing
 
-- **58 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
+- **60 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
   - guidance geometry
   - path following against direct-to-waypoint
   - EKF accuracy and bias learning
@@ -549,7 +563,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
   - Monte Carlo reproducibility, independence from thread count, and gates that catch a regression
   - the airframe against the published Altius-600 figures, running out of energy, turning home on low energy, and a flight with no time limit
   - teams never sending two aircraft to one target, including teammates out of radio range for minutes
-  - the target auction, teams completing with an aircraft lost and with 70% radio loss, idle aircraft standing by, and traffic avoidance in the four-way crossing and in 80 random crowded missions
+  - the target auction and route improvement (crossings 60 → 0 on random problems), assigned targets, teams completing with an aircraft lost and with 70% radio loss, idle aircraft standing by, and traffic avoidance in the four-way crossing and in 80 random crowded missions
 - **`tools/parity_suite.sh`** flies 18 single-aircraft scenarios (including low energy and a 200 km flight) and 8 team scenarios in both engines and fails if the true or estimated position, the event log, the outcome, or (for teams) any aircraft's targets, radio traffic or separation differ.
 - **`tools/mc_parity.js`** re-flies a C++ Monte Carlo report in JavaScript and checks every run's results match.
 - **CI** runs all of these on every push, plus a 500-run Monte Carlo batch whose gates must pass (60 runs in the sanitizer build).

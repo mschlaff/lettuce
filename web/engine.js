@@ -269,7 +269,8 @@
     for (const w of input.waypoints) {
       req(w && typeof w === "object" && !Array.isArray(w), "each waypoint must be an object");
       const wp = point(w, 100);
-      m.waypoints.push({ e: wp.e, n: wp.n, alt: wp.alt, speed: num(w, "speed", 30) });
+      const wv = Math.trunc(num(w, "vehicle", 0));
+      m.waypoints.push(wv ? { e: wp.e, n: wp.n, alt: wp.alt, speed: num(w, "speed", 30), vehicle: wv } : { e: wp.e, n: wp.n, alt: wp.alt, speed: num(w, "speed", 30) });
     }
 
     m.team = null;
@@ -305,6 +306,7 @@
     }
     if (m.team && m.team.vehicles.length >= 2) {
       for (const ft of m.faults) req(ft.vehicle >= 1 && ft.vehicle <= m.team.vehicles.length, "a fault's vehicle must be one of the team's aircraft");
+      for (const w of m.waypoints) req((w.vehicle || 0) >= 0 && (w.vehicle || 0) <= m.team.vehicles.length, "a target's vehicle must be 0 (any) or one of the team's aircraft");
     }
 
     const p = m.aircraft, g = m.guidance, sc = m.sensors, f = m.failsafe;
@@ -1154,7 +1156,17 @@
     return len + dist2(at, b.home);
   }
 
-  function auctionTasks(bidders, tasksIn, tp) {
+  // May bidder b hold this target, given the assignments in `pins`? (team.cpp)
+  function allowed(bs, b, task, pins) {
+    if (!pins || !pins.length) return true;
+    const pin = pins[task];
+    if (pin < 0 || bs[b].id === pin) return true;
+    for (const x of bs) if (x.id === pin) return false;
+    return true;
+  }
+  const allAllowed = (bs, b, plan, pins) => plan.every((task) => allowed(bs, b, task, pins));
+
+  function auctionTasks(bidders, tasksIn, tp, pins) {
     const tasks = tasksIn.slice();
     while (tasks.length && bidders.length) {
       let bestLen = Infinity, bestMarg = Infinity, ba = 0, bt = 0, bp = 0;
@@ -1162,6 +1174,7 @@
         const b = bidders[a];
         const base = planLength(b, tp);
         for (let ti = 0; ti < tasks.length; ++ti) {
+          if (!allowed(bidders, a, tasks[ti], pins)) continue;
           const x = tp[tasks[ti]];
           for (let pos = 0; pos <= b.plan.length; ++pos) {
             const prev = pos === 0 ? b.start : tp[b.plan[pos - 1]];
@@ -1172,8 +1185,132 @@
           }
         }
       }
+      if (bestLen === Infinity) break;
       bidders[ba].plan.splice(bp, 0, tasks[bt]);
       tasks.splice(bt, 1);
+    }
+  }
+
+  // Route improvement by local search (mirrors improveRoute / improvePlans /
+  // countCrossings in team.cpp, move for move).
+  const TOTAL_WEIGHT = 0.25, CROSS_WEIGHT = 0.5, MAX_LONGEST_GROWTH = 1.05, MIN_GAIN = 1e-6;
+  function countCrossings(bs, tp) {
+    const segs = [];
+    bs.forEach((b, k) => {
+      let at = b.start, idx = 0;
+      for (const t of b.plan) { segs.push({ a: at, b: tp[t], owner: k, index: idx++ }); at = tp[t]; }
+      segs.push({ a: at, b: b.home, owner: k, index: idx });
+    });
+    const cross = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    let n = 0;
+    for (let i = 0; i < segs.length; ++i) {
+      for (let j = i + 1; j < segs.length; ++j) {
+        const s = segs[i], u = segs[j];
+        if (s.owner === u.owner && (s.index + 1 === u.index || u.index + 1 === s.index)) continue;
+        const d1 = cross(s.a, s.b, u.a), d2 = cross(s.a, s.b, u.b);
+        const d3 = cross(u.a, u.b, s.a), d4 = cross(u.a, u.b, s.b);
+        if ((d1 > 0) !== (d2 > 0) && (d3 > 0) !== (d4 > 0) && d1 !== 0 && d2 !== 0 && d3 !== 0 && d4 !== 0) ++n;
+      }
+    }
+    return n;
+  }
+  function objective(bs, tp, maxLongest) {
+    let longest = 0.0, total = 0.0, legs = 0;
+    for (const b of bs) {
+      const len = planLength(b, tp);
+      longest = Math.max(longest, len);
+      total += len;
+      legs += b.plan.length + 1;
+    }
+    if (longest > maxLongest) return Infinity;
+    let j = longest + TOTAL_WEIGHT * total;
+    if (legs > 0) j += (CROSS_WEIGHT * countCrossings(bs, tp) * total) / legs;
+    return j;
+  }
+  function improveRoute(b, tp) {
+    const plan = b.plan;
+    const reverse = (i, j) => { for (let x = i, y = j; x < y; ++x, --y) { const t = plan[x]; plan[x] = plan[y]; plan[y] = t; } };
+    for (let better = true; better;) {
+      better = false;
+      let best = planLength(b, tp);
+      for (let i = 0; i + 1 < plan.length; ++i) {
+        for (let j = i + 1; j < plan.length; ++j) {
+          reverse(i, j);
+          const len = planLength(b, tp);
+          if (len < best - MIN_GAIN) { best = len; better = true; } else reverse(i, j);
+        }
+      }
+      for (let i = 0; i < plan.length; ++i) {
+        for (let j = 0; j < plan.length; ++j) {
+          if (i === j) continue;
+          const task = plan[i];
+          plan.splice(i, 1);
+          plan.splice(j, 0, task);
+          const len = planLength(b, tp);
+          if (len < best - MIN_GAIN) { best = len; better = true; } else { plan.splice(j, 1); plan.splice(i, 0, task); }
+        }
+      }
+    }
+  }
+  function improvePlans(bs, tp, pins) {
+    for (const b of bs) improveRoute(b, tp);
+    let startLongest = 0.0;
+    for (const b of bs) startLongest = Math.max(startLongest, planLength(b, tp));
+    const maxLongest = startLongest * MAX_LONGEST_GROWTH;
+    for (let pass = 0; pass < 100; ++pass) {
+      let better = false;
+      let best = objective(bs, tp, maxLongest);
+      for (let a = 0; a < bs.length && !better; ++a) {
+        for (let i = 0; i < bs[a].plan.length && !better; ++i) {
+          for (let len = 1; len <= 3 && i + len <= bs[a].plan.length && !better; ++len) {
+            const run = bs[a].plan.slice(i, i + len);
+            for (let c = 0; c < bs.length && !better; ++c) {
+              if (c === a || !allAllowed(bs, c, run, pins)) continue;
+              const pa = bs[a].plan.slice(), pc = bs[c].plan.slice();
+              for (let rev = 0; rev < (len > 1 ? 2 : 1) && !better; ++rev) {
+                const moved = rev ? run.slice().reverse() : run;
+                for (let pos = 0; pos <= pc.length && !better; ++pos) {
+                  bs[a].plan = pa.slice(0, i).concat(pa.slice(i + len));
+                  bs[c].plan = pc.slice(0, pos).concat(moved, pc.slice(pos));
+                  const j = objective(bs, tp, maxLongest);
+                  if (j < best - MIN_GAIN) { best = j; better = true; }
+                }
+              }
+              if (!better) { bs[a].plan = pa; bs[c].plan = pc; }
+            }
+          }
+        }
+      }
+      for (let a = 0; a < bs.length && !better; ++a) {
+        for (let c = a + 1; c < bs.length && !better; ++c) {
+          for (let i = 0; i < bs[a].plan.length && !better; ++i) {
+            for (let k = 0; k < bs[c].plan.length && !better; ++k) {
+              if (!allowed(bs, c, bs[a].plan[i], pins) || !allowed(bs, a, bs[c].plan[k], pins)) continue;
+              let tmp = bs[a].plan[i]; bs[a].plan[i] = bs[c].plan[k]; bs[c].plan[k] = tmp;
+              const j = objective(bs, tp, maxLongest);
+              if (j < best - MIN_GAIN) { best = j; better = true; }
+              else { tmp = bs[a].plan[i]; bs[a].plan[i] = bs[c].plan[k]; bs[c].plan[k] = tmp; }
+            }
+          }
+        }
+      }
+      for (let a = 0; a < bs.length && !better; ++a) {
+        for (let c = a + 1; c < bs.length && !better; ++c) {
+          for (let i = 0; i <= bs[a].plan.length && !better; ++i) {
+            for (let k = 0; k <= bs[c].plan.length && !better; ++k) {
+              const pa = bs[a].plan.slice(), pc = bs[c].plan.slice();
+              const na = pa.slice(0, i).concat(pc.slice(k));
+              const nc = pc.slice(0, k).concat(pa.slice(i));
+              if (!allAllowed(bs, a, na, pins) || !allAllowed(bs, c, nc, pins)) continue;
+              bs[a].plan = na; bs[c].plan = nc;
+              const j = objective(bs, tp, maxLongest);
+              if (j < best - MIN_GAIN) { best = j; better = true; } else { bs[a].plan = pa; bs[c].plan = pc; }
+            }
+          }
+        }
+      }
+      if (!better) break;
+      for (const b of bs) improveRoute(b, tp);
     }
   }
 
@@ -1181,6 +1318,7 @@
     const team = m.team, cc = team.comms, sep = team.separation;
     const n = team.vehicles.length, nt = m.waypoints.length;
     const tp = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
+    const pins = m.waypoints.map((w) => (w.vehicle || 0) - 1);
     const rateHz = opts.replayRateHz || 10;
 
     const res = {
@@ -1200,7 +1338,7 @@
       return {
         id: i, name: v.name, flight, rec, home: { x: v.e, y: v.n, z: v.alt }, homeSpeed: v.speed, headingDeg: v.headingDeg,
         plan: [], done: new Array(nt).fill(0), peers: [], orphanSince: new Array(nt).fill(-1.0), lastIndex: 0,
-        nav: null, navValid: false, avoiding: false, avoidUntil: -1.0, avoidSign: 1.0, avoidClimb: 0.0, briefed: false,
+        nav: null, navValid: false, avoiding: false, avoidUntil: -1.0, avoidSign: 1.0, avoidClimb: 0.0, avoidAlt: 0.0, briefed: false,
       };
     });
     const available = (a) => !a.flight.finished && (a.flight.nav.mode === MODE.Mission || a.flight.nav.mode === MODE.Hold);
@@ -1232,8 +1370,8 @@
 
     // Launch briefing: everyone starts with the same picture and runs the same auction.
     {
-      const bidders = agents.map((a) => ({ start: a.home, home: a.home, plan: [] }));
-      auctionTasks(bidders, [...Array(nt).keys()], tp);
+      const bidders = agents.map((a) => ({ start: a.home, home: a.home, plan: [], id: a.id }));
+      planTeam(bidders, tp, pins);
       for (const a of agents) a.plan = bidders[a.id].plan;
       for (const a of agents) {
         a.peers = agents.map((b) => {
@@ -1310,8 +1448,8 @@
         }
         let taken = [];
         if (stuck.length) {
-          const me = [{ start: nav, home: a.home, plan: a.plan.slice() }];
-          auctionTasks(me, stuck, tp);
+          const me = [{ start: nav, home: a.home, plan: a.plan.slice(), id: a.id }];
+          auctionTasks(me, stuck, tp, pins);
           a.plan = me[0].plan;
           taken = stuck.slice();
         }
@@ -1320,10 +1458,10 @@
           let self = 0;
           for (let j = 0; j < n; ++j) {
             const p = a.peers[j];
-            if (j === a.id) { self = bidders.length; bidders.push({ start: nav, home: a.home, plan: a.plan.slice() }); }
-            else if (p.active) bidders.push({ start: predicted(p, t), home: agents[j].home, plan: p.plan.slice() });
+            if (j === a.id) { self = bidders.length; bidders.push({ start: nav, home: a.home, plan: a.plan.slice(), id: a.id }); }
+            else if (p.active) bidders.push({ start: predicted(p, t), home: agents[j].home, plan: p.plan.slice(), id: j });
           }
-          auctionTasks(bidders, orphans, tp);
+          auctionTasks(bidders, orphans, tp, pins);
           for (const task of orphans) if (bidders[self].plan.includes(task)) taken.push(task);
           if (taken.length) a.plan = bidders[self].plan;
         }
@@ -1344,6 +1482,9 @@
           changed = true;
         }
         if (changed) {
+          const mine = { start: nav, home: a.home, plan: a.plan, id: a.id };
+          improveRoute(mine, tp);
+          a.plan = mine.plan;
           navigator.setRoute(route(a), { x: nav.x, y: nav.y, z: nav.z });
           a.lastIndex = 0;
         }
@@ -1410,9 +1551,13 @@
               a.avoidSign = miss(-1.0) > miss(1.0) ? -1.0 : 1.0;
               const stepUp = sep.verticalBuffer + 15.0;
               const myVelU = nav.airspeed * Math.sin(nav.gamma);
+              const sameWay = (myVelU > 1.0 && whoVelU > 1.0) || (myVelU < -1.0 && whoVelU < -1.0);
               const dz = nav.z + myVelU * whoTc - (whoPos.z + whoVelU * whoTc);
-              const up = Math.abs(dz) < 5.0 ? a.id < who : dz > 0.0;
-              a.avoidClimb = up || tg.altitude - stepUp < 60.0 ? stepUp : -stepUp;
+              const up = sameWay ? (a.id < who) === (myVelU > 0.0) : Math.abs(dz) < 5.0 ? a.id < who : dz > 0.0;
+              const room = Math.min(stepUp, tg.altitude - 60.0);
+              a.avoidClimb = up || room < 15.0 ? stepUp : -room;
+              a.avoidAlt = Math.max(60.0, Math.min(tg.altitude, nav.z) + a.avoidClimb);
+              if (a.avoidClimb > 0.0) a.avoidAlt = Math.max(tg.altitude, nav.z) + a.avoidClimb;
               events.push({ t, kind: "traffic", text: `Traffic: ${agents[who].name} too close, turning ${a.avoidSign > 0 ? "right" : "left"}${a.avoidClimb > 0 ? " and climbing" : " and descending"}` });
             }
             a.avoiding = true;
@@ -1426,7 +1571,7 @@
         }
         if (a.avoiding) {
           tg.heading = wrapPi(tg.heading + a.avoidSign * deg2rad(sep.turnDeg));
-          tg.altitude += a.avoidClimb;
+          tg.altitude = a.avoidClimb > 0.0 ? Math.max(tg.altitude, a.avoidAlt) : Math.min(tg.altitude, a.avoidAlt);
         }
         frame.avoid = a.avoiding;
       };
@@ -1529,6 +1674,75 @@
       fields: REPLAY_FIELDS.concat(["target", "avoid", "heard"]),
       vehicles: agents.map((a, i) => ({ name: a.name, result: replayResult(results[i]), events: replayEvents(a.flight.events), frames: thin(a.rec.frames) })),
     };
+  }
+
+  // The plans the team would agree at launch (for previewing in the planner).
+  // Next permutation in lexicographic order (std::next_permutation).
+  function nextPermutation(a) {
+    let i = a.length - 2;
+    while (i >= 0 && a[i] >= a[i + 1]) --i;
+    if (i < 0) return false;
+    let j = a.length - 1;
+    while (a[j] <= a[i]) --j;
+    [a[i], a[j]] = [a[j], a[i]];
+    for (let l = i + 1, r = a.length - 1; l < r; ++l, --r) [a[l], a[r]] = [a[r], a[l]];
+    return true;
+  }
+
+  // The launch plan (mirrors planTeam in team.cpp). Auction, then local
+  // search. With assigned targets, a second start too: plan as if nothing
+  // were assigned, give each of those routes to the aircraft that suits the
+  // assignments best, hand any assigned target still elsewhere to its
+  // aircraft, and improve that. Keep the better of the two: an assignment can
+  // steer the greedy auction into a start that local search can't climb out of.
+  function planTeam(bs, tp, pins) {
+    const all = [...Array(tp.length).keys()];
+    auctionTasks(bs, all, tp, pins);
+    improvePlans(bs, tp, pins);
+    if (!pins.some((p) => p >= 0)) return;
+    const free = bs.map((b) => ({ start: b.start, home: b.home, plan: [], id: b.id }));
+    auctionTasks(free, all, tp, []);
+    improvePlans(free, tp, []);
+    const n = bs.length, order = [...Array(n).keys()];
+    let bestOrder = order.slice(), bestKept = -1, bestLongest = Infinity;
+    do {
+      let kept = 0, longest = 0.0;
+      for (let k = 0; k < n; ++k) {
+        const b = { start: bs[k].start, home: bs[k].home, plan: free[order[k]].plan, id: bs[k].id };
+        for (const t of b.plan) if (pins[t] === b.id) ++kept;
+        longest = Math.max(longest, planLength(b, tp));
+      }
+      if (kept > bestKept || (kept === bestKept && longest < bestLongest - MIN_GAIN)) {
+        bestKept = kept; bestLongest = longest; bestOrder = order.slice();
+      }
+    } while (nextPermutation(order));
+    const alt = bs.map((b, k) => ({ start: b.start, home: b.home, plan: free[bestOrder[k]].plan.slice(), id: b.id }));
+    const loose = [];
+    for (let k = 0; k < n; ++k) {
+      for (let i = alt[k].plan.length - 1; i >= 0; --i) {
+        if (!allowed(alt, k, alt[k].plan[i], pins)) { loose.unshift(alt[k].plan[i]); alt[k].plan.splice(i, 1); }
+      }
+    }
+    loose.sort((a, b) => a - b);
+    auctionTasks(alt, loose, tp, pins);
+    improvePlans(alt, tp, pins);
+    let longestMain = 0.0, longestAlt = 0.0;
+    for (const b of bs) longestMain = Math.max(longestMain, planLength(b, tp));
+    for (const b of alt) longestAlt = Math.max(longestAlt, planLength(b, tp));
+    const cap = Math.min(longestMain, longestAlt) * MAX_LONGEST_GROWTH;
+    if (objective(alt, tp, cap) < objective(bs, tp, cap) - MIN_GAIN) {
+      for (let k = 0; k < n; ++k) bs[k].plan = alt[k].plan;
+    }
+  }
+
+  function teamPlan(missionInput) {
+    const m = normalizeMission(missionInput);
+    if (!m.team || m.team.vehicles.length < 2) return null;
+    const tp = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
+    const pins = m.waypoints.map((w) => (w.vehicle || 0) - 1);
+    const bidders = m.team.vehicles.map((v, i) => ({ start: { x: v.e, y: v.n, z: v.alt }, home: { x: v.e, y: v.n, z: v.alt }, plan: [], id: i }));
+    planTeam(bidders, tp, pins);
+    return bidders.map((b) => b.plan);
   }
 
   // The team demo mission (mirrors MissionSpec::teamDemo).
@@ -1660,7 +1874,7 @@
     return { summary: s, gates, passed: gates.every((x) => x.pass) };
   }
 
-  const api = { simulate, dragForce, levelPower, simulateTeam: (m, o) => simulateTeam(normalizeMission(m), o), teamDemo, auctionTasks, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
+  const api = { simulate, teamPlan, planTeam, improvePlans, countCrossings, dragForce, levelPower, simulateTeam: (m, o) => simulateTeam(normalizeMission(m), o), teamDemo, auctionTasks, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Lettuce = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -46,6 +46,7 @@ struct Waypoint {
     double airspeed = 30.0;   // m/s on the leg toward this waypoint
     std::string label;        // event text name; empty: "WP<n>"
     int task = -1;            // team missions: which target this visits
+    int vehicle = 0;          // team missions: aircraft (1-based) this target is assigned to; 0 = any
 };
 
 struct GuidanceConfig {

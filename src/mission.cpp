@@ -237,6 +237,7 @@ MissionSpec parseMission(const std::string& text) {
     for (const JsonValue& w : wps->arr) {
         require(w.isObject(), "each waypoint must be an object");
         m.waypoints.push_back({readPoint(w, 100.0), w.number("speed", 30.0)});
+        m.waypoints.back().vehicle = static_cast<int>(w.number("vehicle", 0.0));
     }
 
     if (const JsonValue* tv = root.get("team"); tv && tv->type != JsonValue::Type::Null) {
@@ -283,6 +284,10 @@ MissionSpec parseMission(const std::string& text) {
         for (const Fault& ft : m.sim.faults) {
             require(ft.vehicle >= 1 && ft.vehicle <= static_cast<int>(m.team.vehicles.size()),
                     "a fault's vehicle must be one of the team's aircraft");
+        }
+        for (const Waypoint& w : m.waypoints) {
+            require(w.vehicle >= 0 && w.vehicle <= static_cast<int>(m.team.vehicles.size()),
+                    "a target's vehicle must be 0 (any) or one of the team's aircraft");
         }
     }
 
@@ -409,7 +414,9 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     for (std::size_t i = 0; i < m.waypoints.size(); ++i) {
         const Waypoint& w = m.waypoints[i];
         o << i2 << "{\"e\": " << w.pos.x << ", \"n\": " << w.pos.y << ", \"alt\": " << w.pos.z
-          << ", \"speed\": " << w.airspeed << "}" << (i + 1 < m.waypoints.size() ? ",\n" : "\n");
+          << ", \"speed\": " << w.airspeed;
+        if (m.team.active() && w.vehicle > 0) o << ", \"vehicle\": " << w.vehicle;
+        o << "}" << (i + 1 < m.waypoints.size() ? ",\n" : "\n");
     }
     o << i1 << "]";
     if (!m.team.vehicles.empty()) {

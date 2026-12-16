@@ -13,8 +13,11 @@
 //   Allocation Targets are shared out by an auction at launch: one target
 //              at a time goes to whichever aircraft can add it with the
 //              shortest resulting route (including the trip home), which
-//              keeps the workload even. Every aircraft runs the same
-//              auction on what it knows, so no ground station is needed.
+//              keeps the workload even. Local search then improves the
+//              result (re-ordering routes, moving, swapping and exchanging
+//              targets between aircraft) to cut distance and untangle
+//              crossing routes. Every aircraft runs the same auction and
+//              search on what it knows, so no ground station is needed.
 //              Afterwards, a target nobody is covering (its aircraft went
 //              silent, turned for home, or a plan message was lost) is
 //              re-auctioned among the aircraft still working, and if two
@@ -72,10 +75,34 @@ struct Bidder {
     Vec3 start;
     Vec3 home;
     std::vector<int> plan;
+    int id = -1;   // aircraft index, for targets assigned to a particular aircraft
 };
+// `pins` (optional, one per target): the aircraft index a target is assigned
+// to, or -1 for any. A pinned target only goes to that aircraft, unless that
+// aircraft isn't among the bidders (it has dropped out): then anyone can take it.
 void auctionTasks(std::vector<Bidder>& bidders, const std::vector<int>& tasks,
-                  const std::vector<Vec3>& targetPos);
+                  const std::vector<Vec3>& targetPos, const std::vector<int>& pins = {});
 double planLength(const Bidder& b, const std::vector<Vec3>& targetPos);
+
+// Improves a set of plans by local search: reorders each route (2-opt and
+// moving one target), and moves runs of targets, swaps targets or swaps route
+// ends between aircraft, while that lowers  longest route + 0.25 * total
+// distance + a penalty per crossing, without letting the longest route grow
+// by more than 5%. Untangles crossing routes that greedy insertion leaves
+// behind. Deterministic. pins[t] >= 0 assigns target t to that bidder id.
+
+void improvePlans(std::vector<Bidder>& bidders, const std::vector<Vec3>& targetPos,
+                  const std::vector<int>& pins = {});
+// Reorders one route as above, without moving targets to other aircraft.
+void improveRoute(Bidder& b, const std::vector<Vec3>& targetPos);
+// The launch plan for all of `bidders` (empty plans): auction, then
+// improvePlans. With assigned targets, also tries the unassigned plan with its
+// routes given to the aircraft that suit the assignments, and keeps the better.
+void planTeam(std::vector<Bidder>& bidders, const std::vector<Vec3>& targetPos,
+              const std::vector<int>& pins = {});
+// Number of places where planned routes (start -> targets -> home) cross,
+// counting crossings within a route and between routes.
+int countCrossings(const std::vector<Bidder>& bidders, const std::vector<Vec3>& targetPos);
 
 class TeamSimulation {
 public:
