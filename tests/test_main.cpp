@@ -234,7 +234,27 @@ TEST(camera_locates_targets_in_flight) {
         sum += l.error;
         std::printf("  target %.0f m off when reported, located to %.1f m from %d sightings\n", l.cueError, l.error, l.sightings);
     }
-    CHECK(sum / static_cast<double>(r.located.size()) < 8.0);
+    CHECK(sum / static_cast<double>(r.located.size()) < 3.0);
+    // Reaching a waypoint doesn't drop its target: the camera stays on WP1
+    // through the turn after it, until WP2 can be seen, and then swings over
+    // at no more than its slew rate.
+    {
+        Simulation sim = buildSimulation(m);
+        double reached = -1.0, handover = -1.0, lastPan = 0.0, worstStep = 0.0;
+        bool first = true;
+        sim.setObserver([&](const Frame& f) {
+            if (reached < 0.0 && f.waypointIndex == 1) reached = f.time;
+            if (reached >= 0.0 && handover < 0.0 && f.camAim == 1) handover = f.time;
+            if (!first) worstStep = std::max(worstStep, std::abs(wrapPi(f.camPan - lastPan)));
+            lastPan = f.camPan;
+            first = false;
+        });
+        sim.run();
+        std::printf("  WP1 reached at %.1f s, camera stays on it until %.1f s\n", reached, handover);
+        CHECK(reached > 0.0 && handover > reached + 10.0);
+        // 60 deg/s, one camera frame every 0.2 s: at most 12 deg per frame.
+        CHECK(worstStep <= deg2rad(12.0) + 1e-9);
+    }
     // Turning the camera off changes nothing else about the flight.
     MissionSpec off = m;
     off.sim.camera.enabled = false;

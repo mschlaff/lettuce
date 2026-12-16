@@ -75,7 +75,7 @@ struct Frame {
     // Camera (held between camera frames).
     double camPan = 0.0;       // rad, true gimbal pan, clockwise from the nose
     double camTilt = 0.0;      // rad, true gimbal tilt below the horizon
-    int camAim = -1;           // target the camera is pointed at, or -1
+    int camAim = -1;           // target the camera is aimed at, or -1 (looking straight down)
     int camSeen = 0;           // targets located in the last camera frame
 };
 
@@ -200,6 +200,8 @@ private:
     std::vector<TargetTrack> tracks_;
     Rng cameraRng_;
     long cameraEvery_ = 1;
+    int lastAim_ = -1;
+    double gimbalPan_ = 0.0, gimbalTilt_ = 0.0;   // true gimbal angles
 };
 
 }  // namespace lettuce

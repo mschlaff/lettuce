@@ -1524,7 +1524,7 @@
     return s.wp > i;
   }
   function drawFootprint(ctx, s, strong) {
-    if (s.ended || s.camAim < 0) return;
+    if (s.ended) return;
     const pts = Sim.cameraFootprint(run.camera, { x: s.e, y: s.n, z: s.alt }, s.heading, s.gamma, s.bank, s.camPan, s.camTilt, 3000);
     ctx.beginPath();
     pts.forEach((q, k) => { const [x, y] = toScreen(q.x, q.y); if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
@@ -1633,7 +1633,9 @@
     if (!on) return;
     drawCamView(s);
     const name = (i) => (run.team ? `T${i + 1}` : `WP${i + 1}`);
-    $("vCamAim").textContent = s.ended ? "–" : s.camAim >= 0 ? name(s.camAim) : "Nothing (looking straight down)";
+    const flyingTo = run.team ? (s.mode === 0 ? s.target : -1) : (s.mode === 0 ? s.wp : -1);
+    $("vCamAim").textContent = s.ended ? "–" : s.camAim < 0 ? "Nothing in view: looking straight down"
+      : s.camAim !== flyingTo ? `${name(s.camAim)}, still watching it` : name(s.camAim);
     const pan = ((s.camPan + 540) % 360) - 180;
     $("vCamGimbal").textContent = s.ended ? "–"
       : `${Math.abs(pan).toFixed(0)}° ${Math.abs(pan) < 0.5 ? "ahead" : pan > 0 ? "right" : "left"}, ${Math.abs(s.camTilt).toFixed(0)}° ${s.camTilt < 0 ? "up (at its limit)" : "down"}`;
@@ -2047,7 +2049,8 @@
     snMore: [["gpsAltSigma", "GPS altitude noise (m)", 0.5], ["gpsVelSigma", "GPS velocity noise (m/s)", 0.05], ["headingSigmaDeg", "Compass noise (°)", 0.1],
       ["airspeedSigma", "Airspeed noise (m/s)", 0.1], ["baroSigma", "Baro noise (m)", 0.1], ["attitudeSigmaDeg", "Attitude noise (°)", 0.1]],
     cm: [["hfovDeg", "Field of view (°)", 1], ["cueSigma", "Report error (m)", 5], ["pixelSigma", "Pixel noise (px)", 0.5],
-      ["gimbalSigmaDeg", "Gimbal noise (°)", 0.05], ["minDepressionDeg", "Shallowest look (°)", 1], ["rateHz", "Frames per second", 1]],
+      ["gimbalSigmaDeg", "Gimbal noise (°)", 0.05], ["minDepressionDeg", "Shallowest look (°)", 1], ["slewDegPerS", "Gimbal turn rate (°/s)", 5],
+      ["rateHz", "Frames per second", 1]],
     gd: [["loiterRadius", "Hold radius (m)", 10]],
     gdMore: [["pathGain", "Convergence gain (1/m)", 0.001], ["approachDeg", "Max intercept angle (°)", 5]],
   };

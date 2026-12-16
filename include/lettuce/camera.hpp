@@ -15,6 +15,12 @@
 // turns the optical frame (x right, y down, z along the lens) into the
 // gimbal frame (x forward along the lens, y left, z up).
 //
+// Which target to look at: the one being flown to, once it can be seen
+// usefully (steeper than minDepressionDeg, within maxRange). Until then the
+// camera stays on the last target it was watching, if that one can still be
+// seen, so the feed doesn't leave a target the moment its waypoint is
+// reached. The gimbal turns toward its aim at slewDegPerS.
+//
 // The simulator makes the pixel from the TRUE pose, and the flight software
 // projects it back with what it BELIEVES: the EKF position and altitude, its
 // heading (bias corrected), the noisy bank and flight path angle readings and
@@ -40,6 +46,7 @@ struct CameraConfig {
     int heightPx = 720;
     double hfovDeg = 30.0;          // horizontal field of view (a zoomed EO camera)
     double rateHz = 5.0;            // frames processed per second
+    double slewDegPerS = 60.0;      // how fast the gimbal can turn, per axis
     double pixelSigma = 1.5;        // px, detector centroid noise
     double gimbalSigmaDeg = 0.1;    // gimbal encoder noise, per axis
     double minDepressionDeg = 15.0; // ignore sightings flatter than this (ground error explodes)

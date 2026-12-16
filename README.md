@@ -32,8 +32,8 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 | **Team of 3** sharing 8 targets | all 8 visited by 2:27, no target visited twice, aircraft never closer than 250 m |
 | Team of 3, **engine failure** on UAV-2 at 0:45 | the other two take over its 3 targets; all 8 visited by 3:23 |
 | Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:18 |
-| **Camera target localization**: 4 targets, really 32 m on average from where they were reported | each located to 4.4 m on average (1.2 m once the compass bias has been learned) from about 50 sightings |
-| Team of 3, **camera sightings pooled** across aircraft | all 8 targets located, 4.2 m on average |
+| **Camera target localization**: 4 targets, really 32 m on average from where they were reported | each located to 1.6 m on average (0.6 m with a calibrated compass) from 50 to 150 sightings |
+| Team of 3, **camera sightings pooled** across aircraft | all 8 targets located, 1.5 m on average |
 | **Four-way crossing**: 4 aircraft meet in the middle | each aircraft assigned the target across from it: closest approach 186 m with traffic avoidance, **12 m** without |
 
 The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise and every dropped radio message.
@@ -126,7 +126,7 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
     - **Ticks along the bottom:** waypoints being reached.
 19. **Background map.** Dark map, street map or none. The map appears when the flight has a real-world origin, with the OpenStreetMap credit in the bottom-right corner. Hover over the map to read the latitude and longitude under the cursor.
 
-**Camera** (in the right rail, and on the map). The cyan outline on the map is the patch of ground in the camera's picture, with a dotted line to its centre. Small red squares are where the targets really are, and a cyan × is where the camera placed each one, shown once the aircraft has been there (zoom in to read how far off it was). The panel draws the picture itself: the ground as a 50 m checkerboard, the targets, and a green box around each one being located. Under it: what the camera is pointed at, the gimbal angles, and how many targets have been located so far.
+**Camera** (in the right rail, and on the map). The cyan outline on the map is the patch of ground in the camera's picture, with a dotted line to its centre. Small red squares are where the targets really are, and a cyan × is where the camera placed each one, shown once the aircraft has been there (zoom in to read how far off it was). The panel draws the picture itself: the ground as a 50 m checkerboard, the targets, and a green box around each one being located. Under it: what the camera is pointed at ("still watching it" when it's a target the aircraft has already passed), the gimbal angles, and how many targets have been located so far.
 
 ### Plan mission mode
 
@@ -445,11 +445,15 @@ ground point          p = pos + t · r_w,   t = (ground - pos.z) / r_w.z
 
 The simulator makes each pixel from the **true** pose: true position and attitude, and the gimbal's real angles. The flight software projects it back with what it **believes**: the EKF's position and altitude, its bias-corrected heading, the noisy bank and pitch readings, the gimbal's encoder readings (0.1° noise) and the detector's centroid (1.5 px noise). So every navigation error becomes a ground error. A pointing error of e radians moves the point by about slant² / height × e, so far, shallow looks are much worse than close, steep ones. The software ignores sightings flatter than 15° below the horizon, and averages the rest weighted by 1 / (slant² / height)², so the close looks count most.
 
-The gimbal points at the cue at first, then at the running estimate once it has 5 sightings, so the target stays near the centre of the picture as the aircraft closes in. In a team, every aircraft's sightings of a target are pooled.
+The gimbal points at the cue at first, then at the running estimate once it has 5 sightings, so the target stays near the centre of the picture as the aircraft closes in. It turns at up to 60°/s, like a real camera ball, so it swings smoothly from one target to the next.
+
+**Staying on a target.** Reaching a waypoint doesn't end the look at its target. The aircraft is right over it then, and the next target is usually too far and too flat to see. So the camera keeps watching the target it has just passed, through the turn and looking back, until the next one can be seen usefully (steeper than 15°, within 3 km), and only then swings over. An earlier version switched at the waypoint, which threw away the best views and left the picture looking at the horizon for most of the next leg. Looking back also sees each target from the other side, so a heading error pushes the sightings in opposite directions and they average out: this alone cut the average error from 4.4 m to 1.6 m.
+
+In a team, every aircraft's sightings of a target are pooled.
 
 ### What limits it
 
-Flying the survey box with the default sensors, the four targets were reported 20 to 53 m from where they really were, and were each located to **1.2 to 10.4 m**. The worst is the first target: it's found before the aircraft has made a turn, and the EKF can only tell a compass bias from the wind in turns (see *Navigation*). The 3° bias it hasn't learned yet rotates every line of sight by up to 3°. With an unbiased compass, the same flight locates all four to within 2.4 m (1.2 m on average). Once the filter has learned the bias, after the first corner, the later targets come in at 1 to 4 m.
+Flying the survey box with the default sensors, the four targets were reported 20 to 53 m from where they really were, and were each located to **0.7 to 3.5 m**. The worst is the first target: it's found before the aircraft has made a turn, and the EKF can only tell a compass bias from the wind in turns (see *Navigation*). The 3° bias it hasn't learned yet rotates every line of sight on the way in. With an unbiased compass, the same flight locates all four to within 0.7 m.
 
 The round trip from pixel to ground and back is exact to 10⁻¹² px for any attitude and gimbal angle (a test checks 2,000 random poses), and with perfect navigation every target is located to within 0.2 m. So the error you see is the navigation's error, which is the point: the camera shows what the EKF's quality is worth on the ground.
 
@@ -565,7 +569,7 @@ Mission files use the `lettuce/mission@1` JSON format. Every section is optional
   "environment": {"gustSigma": 1.5, "gustTau": 3},
   "aircraft": {"massKg": 12.25, "wingSpanM": 2.54, "cd0": 0.04, "energyWh": 1770, "cruiseSpeed": 30},
   "sensors": {"enabled": true, "seed": 1, "gpsHz": 5, "headingBiasDeg": 3},
-  "camera": {"enabled": true, "hfovDeg": 30, "widthPx": 1280, "heightPx": 720, "cueSigma": 20, "pixelSigma": 1.5, "gimbalSigmaDeg": 0.1},
+  "camera": {"enabled": true, "hfovDeg": 30, "slewDegPerS": 60, "widthPx": 1280, "heightPx": 720, "cueSigma": 20, "pixelSigma": 1.5, "gimbalSigmaDeg": 0.1},
   "guidance": {"pathFollowing": true, "loiterRadius": 200},
   "failsafe": {"gpsHoldAfter": 3, "gpsRtlAfter": 30, "linkRtlAfter": 10},
   "faults": [{"type": "gpsLoss", "start": 60, "duration": 20}],

@@ -211,6 +211,7 @@ MissionSpec parseMission(const std::string& text) {
     cc.heightPx = static_cast<int>(heightPx);
     cc.hfovDeg = camSec.number("hfovDeg", cc.hfovDeg);
     cc.rateHz = camSec.number("rateHz", cc.rateHz);
+    cc.slewDegPerS = camSec.number("slewDegPerS", cc.slewDegPerS);
     cc.pixelSigma = camSec.number("pixelSigma", cc.pixelSigma);
     cc.gimbalSigmaDeg = camSec.number("gimbalSigmaDeg", cc.gimbalSigmaDeg);
     cc.minDepressionDeg = camSec.number("minDepressionDeg", cc.minDepressionDeg);
@@ -218,6 +219,7 @@ MissionSpec parseMission(const std::string& text) {
     cc.cueSigma = camSec.number("cueSigma", cc.cueSigma);
     require(cc.hfovDeg >= 1.0 && cc.hfovDeg <= 120.0, "camera hfovDeg must be 1-120");
     require(cc.rateHz >= 0.2 && cc.rateHz <= 50.0, "camera rateHz must be 0.2-50");
+    require(cc.slewDegPerS >= 1.0 && cc.slewDegPerS <= 1000.0, "camera slewDegPerS must be 1-1000");
     require(cc.pixelSigma >= 0.0 && cc.gimbalSigmaDeg >= 0.0 && cc.cueSigma >= 0.0,
             "camera noise values can't be negative");
     require(cc.minDepressionDeg >= 1.0 && cc.minDepressionDeg <= 89.0, "camera minDepressionDeg must be 1-89");
@@ -421,7 +423,7 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     const CameraConfig& cc = m.sim.camera;
     o << i1 << "\"camera\": {\"enabled\": " << (cc.enabled ? "true" : "false")
       << ", \"widthPx\": " << cc.widthPx << ", \"heightPx\": " << cc.heightPx << ", \"hfovDeg\": " << cc.hfovDeg
-      << ", \"rateHz\": " << cc.rateHz << ", \"pixelSigma\": " << cc.pixelSigma
+      << ", \"rateHz\": " << cc.rateHz << ", \"slewDegPerS\": " << cc.slewDegPerS << ", \"pixelSigma\": " << cc.pixelSigma
       << ", \"gimbalSigmaDeg\": " << cc.gimbalSigmaDeg << ", \"minDepressionDeg\": " << cc.minDepressionDeg
       << ", \"maxRange\": " << cc.maxRange << ", \"cueSigma\": " << cc.cueSigma << "},\n";
     o << i1 << "\"environment\": {\"gustSigma\": " << m.sim.environment.gustSigma

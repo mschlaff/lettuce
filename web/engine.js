@@ -85,7 +85,7 @@
       attitudeSigmaDeg: 0.3,
     },
     environment: { gustSigma: 0, gustTau: 3 },
-    camera: { enabled: true, widthPx: 1280, heightPx: 720, hfovDeg: 30, rateHz: 5, pixelSigma: 1.5, gimbalSigmaDeg: 0.1, minDepressionDeg: 15, maxRange: 3000, cueSigma: 20 },
+    camera: { enabled: true, widthPx: 1280, heightPx: 720, hfovDeg: 30, rateHz: 5, slewDegPerS: 60, pixelSigma: 1.5, gimbalSigmaDeg: 0.1, minDepressionDeg: 15, maxRange: 3000, cueSigma: 20 },
     failsafe: { gpsHoldAfter: 3, gpsRtlAfter: 30, linkRtlAfter: 10, rtlAltitude: 120, glideSpeed: 24, energyReserveS: 300, energyMargin: 1.3 },
     faults: [],
     waypoints: [
@@ -242,7 +242,7 @@
     m.camera = {
       enabled: bool(cm, "enabled", dc.enabled),
       widthPx: num(cm, "widthPx", dc.widthPx), heightPx: num(cm, "heightPx", dc.heightPx),
-      hfovDeg: num(cm, "hfovDeg", dc.hfovDeg), rateHz: num(cm, "rateHz", dc.rateHz),
+      hfovDeg: num(cm, "hfovDeg", dc.hfovDeg), rateHz: num(cm, "rateHz", dc.rateHz), slewDegPerS: num(cm, "slewDegPerS", dc.slewDegPerS),
       pixelSigma: num(cm, "pixelSigma", dc.pixelSigma), gimbalSigmaDeg: num(cm, "gimbalSigmaDeg", dc.gimbalSigmaDeg),
       minDepressionDeg: num(cm, "minDepressionDeg", dc.minDepressionDeg), maxRange: num(cm, "maxRange", dc.maxRange),
       cueSigma: num(cm, "cueSigma", dc.cueSigma),
@@ -254,6 +254,7 @@
           "camera widthPx and heightPx must be whole numbers 64-8192");
       req(c.hfovDeg >= 1 && c.hfovDeg <= 120, "camera hfovDeg must be 1-120");
       req(c.rateHz >= 0.2 && c.rateHz <= 50, "camera rateHz must be 0.2-50");
+      req(c.slewDegPerS >= 1 && c.slewDegPerS <= 1000, "camera slewDegPerS must be 1-1000");
       req(c.pixelSigma >= 0 && c.gimbalSigmaDeg >= 0 && c.cueSigma >= 0, "camera noise values can't be negative");
       req(c.minDepressionDeg >= 1 && c.minDepressionDeg <= 89, "camera minDepressionDeg must be 1-89");
       req(c.maxRange > 0, "camera maxRange must be positive");
@@ -1071,29 +1072,41 @@
     const cameraRng = new Rng((sc.seed ^ 0x51ED270B) | 0);
     const cameraEvery = Math.max(1, Math.round(1.0 / (controlDt * cc.rateHz)));
     const cam = { pan: 0.0, tilt: deg2rad(90.0), aim: -1, seen: 0 };
+    let lastAim = -1;
     function cameraStep(est) {
-      let aim = -1;
+      let next = -1;
       const wi = nav.index;
       if (nav.mode === MODE.Mission && wi < nav.wps.length) {
         const task = nav.wps[wi].task;
-        aim = task >= 0 ? task : wi;
-        if (aim >= cues.length) aim = -1;
+        next = task >= 0 ? task : wi;
+        if (next >= cues.length) next = -1;
       }
+      const minSin = Math.sin(deg2rad(cc.minDepressionDeg));
+      const height = est.z - GROUND_ALT;
+      const aimPoint = (j) => {
+        const tr = tracks[j], cue = cues[j];
+        return tr.sightings >= 5 ? { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: GROUND_ALT } : { x: cue.x, y: cue.y, z: GROUND_ALT };
+      };
+      const visible = (j) => {
+        const at = aimPoint(j);
+        const slant = Math.hypot(Math.hypot(at.x - est.x, at.y - est.y), height);
+        return height > 0.0 && height >= slant * minSin && slant <= cc.maxRange;
+      };
+      let aim = next;
+      if ((next < 0 || !visible(next)) && lastAim >= 0 && lastAim !== next && visible(lastAim)) aim = lastAim;
+      lastAim = aim;
       const bodyEst = attitudeQuat(est.heading, est.gamma, est.bank);
-      let pan = 0.0, tilt = deg2rad(90.0);
-      if (aim >= 0) {
-        const tr = tracks[aim], cue = cues[aim];
-        const at = tr.sightings >= 5 ? { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: GROUND_ALT } : { x: cue.x, y: cue.y, z: GROUND_ALT };
-        ({ pan, tilt } = pointGimbal(bodyEst, { x: est.x, y: est.y, z: est.z }, at));
-      }
+      let panCmd = 0.0, tiltCmd = deg2rad(90.0);
+      if (aim >= 0) ({ pan: panCmd, tilt: tiltCmd } = pointGimbal(bodyEst, { x: est.x, y: est.y, z: est.z }, aimPoint(aim)));
+      const maxStep = deg2rad(cc.slewDegPerS) * controlDt * cameraEvery;
+      const pan = wrapPi(cam.pan + clamp(wrapPi(panCmd - cam.pan), -maxStep, maxStep));
+      const tilt = cam.tilt + clamp(tiltCmd - cam.tilt, -maxStep, maxStep);
       const gs = deg2rad(cc.gimbalSigmaDeg);
       const panRead = pan + gs * cameraRng.gaussian();
       const tiltRead = tilt + gs * cameraRng.gaussian();
       const camTrue = cameraQuat(attitudeQuat(s.heading, s.gamma, s.bank), pan, tilt);
       const camEst = cameraQuat(bodyEst, panRead, tiltRead);
-      const minSin = Math.sin(deg2rad(cc.minDepressionDeg));
       const estPos = { x: est.x, y: est.y, z: est.z };
-      const height = est.z - GROUND_ALT;
       let seen = 0;
       for (let j = 0; j < truth.length; ++j) {
         const px = projectToPixel(cc, s, camTrue, truth[j]);

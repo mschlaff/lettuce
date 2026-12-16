@@ -80,40 +80,57 @@ void Simulation::begin(std::ostream* csv) {
     tracks_.assign(cues_.size(), TargetTrack{});
     cameraRng_ = Rng(sc.seed ^ 0x51ED270Bu);
     cameraEvery_ = std::max(1L, std::lround(1.0 / (controlDt_ * cfg_.camera.rateHz)));
-    f_.camTilt = deg2rad(90.0);
+    lastAim_ = -1;
+    gimbalPan_ = 0.0;
+    gimbalTilt_ = deg2rad(90.0);
+    f_.camTilt = gimbalTilt_;
 }
 
-// One camera frame. The gimbal points at the target being flown to (at the
-// best estimate once there are a few sightings, otherwise at the cue), from
-// where the flight software believes the aircraft is. Every target in the
+// One camera frame. The gimbal turns toward its aim (see camera.hpp: the
+// target being flown to, or the last one while that can still be seen), at
+// the best estimate once there are a few sightings, otherwise at the cue,
+// from where the flight software believes the aircraft is. Every target in the
 // image (seen from the TRUE pose) gives a noisy pixel, which is projected
 // back to the ground with the BELIEVED pose: see camera.hpp.
 void Simulation::cameraStep(const NavState& nav, Frame& f) {
     const CameraConfig& cc = cfg_.camera;
-    int aim = -1;
+    int next = -1;
     const std::size_t wi = nav_.currentIndex();
     if (nav_.mode() == FlightMode::Mission && wi < nav_.waypoints().size()) {
         const int task = nav_.waypoints()[wi].task;
-        aim = task >= 0 ? task : static_cast<int>(wi);
-        if (aim >= static_cast<int>(cues_.size())) aim = -1;
+        next = task >= 0 ? task : static_cast<int>(wi);
+        if (next >= static_cast<int>(cues_.size())) next = -1;
     }
+    const double minSin = std::sin(deg2rad(cc.minDepressionDeg));
+    const double height = nav.pos.z - cc.groundAlt;
+    auto aimPoint = [&](int i) {
+        const TargetTrack& tr = tracks_[static_cast<std::size_t>(i)];
+        const Vec3& cue = cues_[static_cast<std::size_t>(i)];
+        return tr.sightings >= 5 ? Vec3{tr.e(), tr.n(), cc.groundAlt} : Vec3{cue.x, cue.y, cc.groundAlt};
+    };
+    auto visible = [&](int i) {
+        const Vec3 at = aimPoint(i);
+        const double slant = std::hypot(std::hypot(at.x - nav.pos.x, at.y - nav.pos.y), height);
+        return height > 0.0 && height >= slant * minSin && slant <= cc.maxRange;
+    };
+    int aim = next;
+    if ((next < 0 || !visible(next)) && lastAim_ >= 0 && lastAim_ != next && visible(lastAim_)) aim = lastAim_;
+    lastAim_ = aim;
     const Quat bodyEst = attitudeQuat(nav.heading, nav.gamma, nav.bank);
-    double pan = 0.0, tilt = deg2rad(90.0);  // nothing to look at: straight down
-    if (aim >= 0) {
-        const TargetTrack& tr = tracks_[static_cast<std::size_t>(aim)];
-        const Vec3& cue = cues_[static_cast<std::size_t>(aim)];
-        const Vec3 at = tr.sightings >= 5 ? Vec3{tr.e(), tr.n(), cc.groundAlt} : Vec3{cue.x, cue.y, cc.groundAlt};
-        pointGimbal(bodyEst, nav.pos, at, pan, tilt);
-    }
-    // The gimbal holds the commanded angles; its encoders read them with noise.
+    double panCmd = 0.0, tiltCmd = deg2rad(90.0);  // nothing to look at: straight down
+    if (aim >= 0) pointGimbal(bodyEst, nav.pos, aimPoint(aim), panCmd, tiltCmd);
+    // The gimbal turns toward the command at its slew rate; its encoders
+    // read the angles it is at, with noise.
+    const double maxStep = deg2rad(cc.slewDegPerS) * controlDt_ * static_cast<double>(cameraEvery_);
+    gimbalPan_ = wrapPi(gimbalPan_ + clamp(wrapPi(panCmd - gimbalPan_), -maxStep, maxStep));
+    gimbalTilt_ = gimbalTilt_ + clamp(tiltCmd - gimbalTilt_, -maxStep, maxStep);
+    const double pan = gimbalPan_, tilt = gimbalTilt_;
     const double gs = deg2rad(cc.gimbalSigmaDeg);
     const double panRead = pan + gs * cameraRng_.gaussian();
     const double tiltRead = tilt + gs * cameraRng_.gaussian();
     const AircraftState& s = ac_.state();
     const Quat camTrue = cameraQuat(ac_.attitude(), pan, tilt);
     const Quat camEst = cameraQuat(bodyEst, panRead, tiltRead);
-    const double minSin = std::sin(deg2rad(cc.minDepressionDeg));
-    const double height = nav.pos.z - cc.groundAlt;
     int seen = 0;
     for (std::size_t i = 0; i < truth_.size(); ++i) {
         Pixel px;
