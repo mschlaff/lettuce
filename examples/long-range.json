@@ -1,0 +1,127 @@
+{
+  "format": "lettuce/mission@1",
+  "name": "Long range: 200 km survey loop",
+  "origin": {
+    "lat": 34.921944,
+    "lon": -117.8275,
+    "name": "Rogers Dry Lake, California"
+  },
+  "start": {
+    "e": 0,
+    "n": 0,
+    "alt": 100,
+    "headingDeg": 0,
+    "speed": 30
+  },
+  "wind": {
+    "speed": 0,
+    "fromDeg": 0
+  },
+  "aircraft": {
+    "massKg": 12.25,
+    "wingSpanM": 2.54,
+    "wingAreaM2": 0.33,
+    "cd0": 0.04,
+    "oswald": 0.75,
+    "maxThrustN": 28,
+    "tauBank": 0.5,
+    "tauGamma": 1,
+    "maxBankDeg": 35,
+    "maxGammaDeg": 8,
+    "minAirspeed": 21,
+    "cruiseSpeed": 30,
+    "energyWh": 1770,
+    "propEfficiency": 0.55,
+    "avionicsW": 15
+  },
+  "autopilot": {
+    "heading": {
+      "kp": 1.2,
+      "ki": 0,
+      "kd": 0
+    },
+    "altitude": {
+      "kp": 0.012,
+      "ki": 0.001,
+      "kd": 0
+    },
+    "airspeed": {
+      "kp": 0.08,
+      "ki": 0.04,
+      "kd": 0
+    },
+    "throttleFeedForward": true
+  },
+  "sim": {
+    "integrator": "RK4",
+    "physicsHz": 100,
+    "controlDivider": 2,
+    "acceptanceRadius": 60
+  },
+  "guidance": {
+    "pathFollowing": true,
+    "pathGain": 0.015,
+    "approachDeg": 60,
+    "loiterRadius": 200
+  },
+  "sensors": {
+    "enabled": true,
+    "seed": 1,
+    "gpsHz": 5,
+    "gpsPosSigma": 1.5,
+    "gpsAltSigma": 3,
+    "gpsVelSigma": 0.15,
+    "headingSigmaDeg": 1,
+    "headingBiasDeg": 3,
+    "airspeedSigma": 0.4,
+    "baroSigma": 0.5,
+    "baroBias": 4,
+    "attitudeSigmaDeg": 0.3
+  },
+  "environment": {
+    "gustSigma": 0,
+    "gustTau": 3
+  },
+  "failsafe": {
+    "gpsHoldAfter": 3,
+    "gpsRtlAfter": 30,
+    "linkRtlAfter": 10,
+    "rtlAltitude": 120,
+    "glideSpeed": 24,
+    "energyReserveS": 300,
+    "energyMargin": 1.3
+  },
+  "faults": [],
+  "waypoints": [
+    {
+      "e": 0,
+      "n": 25000,
+      "alt": 150,
+      "speed": 30
+    },
+    {
+      "e": 40000,
+      "n": 60000,
+      "alt": 150,
+      "speed": 30
+    },
+    {
+      "e": 75000,
+      "n": 75000,
+      "alt": 150,
+      "speed": 30
+    },
+    {
+      "e": 30000,
+      "n": 30000,
+      "alt": 150,
+      "speed": 30
+    },
+    {
+      "e": 0,
+      "n": 0,
+      "alt": 120,
+      "speed": 30
+    }
+  ]
+}

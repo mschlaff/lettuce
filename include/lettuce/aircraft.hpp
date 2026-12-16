@@ -15,16 +15,39 @@
 
 namespace lettuce {
 
+// Defaults: an Altius-600-class tube-launched UAV. Mass, span and the
+// cruise speed / endurance come from published figures; the aerodynamic
+// coefficients, thrust and power figures are estimates sized to match them
+// (see README, "The airframe").
 struct AircraftParams {
-    double massKg = 12.0;          // roughly a small tube-launched UAV
-    double maxThrustN = 60.0;
-    double dragCoeff = 0.03;       // lumped: drag force = dragCoeff * V^2
+    double massKg = 12.25;         // 27 lb gross
+    double wingSpanM = 2.54;
+    double wingAreaM2 = 0.33;      // estimate: aspect ratio ~19.5
+    double cd0 = 0.040;            // zero-lift drag coefficient (estimate)
+    double oswald = 0.75;          // span efficiency (estimate)
+    double maxThrustN = 28.0;      // ~4.5 m/s climb at cruise (estimate)
     double tauBank = 0.5;          // s, roll response time constant
     double tauGamma = 1.0;         // s, pitch / flight-path response
     double maxBankRad = deg2rad(35.0);
-    double maxGammaRad = deg2rad(15.0);
-    double minAirspeed = 15.0;     // m/s, stall guard
+    double maxGammaRad = deg2rad(8.0);
+    double minAirspeed = 21.0;     // m/s, stall guard (CLmax ~1.4)
+    double cruiseSpeed = 30.0;     // m/s, from range / endurance (375 km / 3.5 h)
+    // Energy (battery or fuel; the propulsion isn't published). Sized so level
+    // cruise at 30 m/s lasts ~3.5 h, which is ~375 km: Anduril's figures.
+    double energyWh = 1770.0;
+    double propEfficiency = 0.55;  // shaft-to-thrust times motor/engine efficiency
+    double avionicsW = 15.0;       // payload and avionics, always on
 };
+
+constexpr double kAirDensity = 1.225;  // kg/m^3, sea level
+
+// Drag in N: parasitic plus induced, with the lift needed for the bank and
+// flight-path angle (a 35 deg bank needs 22% more lift, so more drag).
+double dragForce(const AircraftParams& p, double airspeed, double bank, double gamma);
+// Power drawn in W for a given thrust and airspeed.
+double powerDraw(const AircraftParams& p, double thrustN, double airspeed);
+// Power for straight and level flight at `airspeed`.
+double levelPower(const AircraftParams& p, double airspeed);
 
 struct AircraftState {
     Vec3 pos;                // m, ENU

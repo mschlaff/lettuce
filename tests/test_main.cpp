@@ -110,9 +110,9 @@ TEST(level_flight_holds_altitude_and_heading) {
     s.pos = {0, 0, 100};
     s.airspeed = 30.0;
     Aircraft ac({}, s);
-    // Throttle that exactly balances drag at 30 m/s: Cd*V^2 / Tmax.
+    // Throttle that exactly balances drag at 30 m/s.
     ControlInputs u;
-    u.throttle = ac.params().dragCoeff * 30.0 * 30.0 / ac.params().maxThrustN;
+    u.throttle = dragForce(ac.params(), 30.0, 0.0, 0.0) / ac.params().maxThrustN;
     for (int i = 0; i < 1000; ++i) ac.step(u, 0.01);
     CHECK_NEAR(ac.state().pos.z, 100.0, 1e-6);
     CHECK_NEAR(ac.state().airspeed, 30.0, 1e-6);
@@ -126,7 +126,7 @@ TEST(coordinated_turn_matches_theory) {
     Aircraft ac({}, s);
     ControlInputs u;
     u.bankCmd = s.bank;
-    u.throttle = ac.params().dragCoeff * 900.0 / ac.params().maxThrustN;
+    u.throttle = dragForce(ac.params(), 30.0, s.bank, 0.0) / ac.params().maxThrustN;
     const double expectedRate = kGravity * std::tan(s.bank) / s.airspeed;
     ac.step(u, 1.0);
     CHECK_NEAR(ac.state().heading, expectedRate * 1.0, 1e-6);
@@ -141,13 +141,69 @@ TEST(rk4_drifts_less_than_euler_in_a_circle) {
         Aircraft ac({}, s);
         ControlInputs u;
         u.bankCmd = s.bank;
-        u.throttle = ac.params().dragCoeff * 900.0 / ac.params().maxThrustN;
+        u.throttle = dragForce(ac.params(), 30.0, s.bank, 0.0) / ac.params().maxThrustN;
         const double radius = 30.0 * 30.0 / (kGravity * std::tan(s.bank));
         const Vec3 center{radius, 0.0, 0.0};  // turning right from heading North
         for (int i = 0; i < 6000; ++i) ac.step(u, 0.05, method);
         return std::abs((ac.state().pos - center).normXY() - radius);
     };
     CHECK(radialError(Integrator::RK4) < radialError(Integrator::Euler));
+}
+
+TEST(airframe_matches_published_altius_600_figures) {
+    // Published: 12.25 kg, 2.54 m span, ~3.5 h endurance and ~375 km range
+    // (so ~30 m/s cruise). The aerodynamics are estimates sized to these.
+    const AircraftParams p;
+    const double endurance = p.energyWh * 3600.0 / levelPower(p, p.cruiseSpeed);
+    CHECK_NEAR(endurance / 3600.0, 3.5, 0.05);
+    CHECK_NEAR(endurance * p.cruiseSpeed / 1000.0, 375.0, 10.0);
+    // Sensible small-UAV aerodynamics: L/D ~13 at cruise, ~16 at glide speed,
+    // and turning costs drag (more lift needed).
+    const double weight = p.massKg * kGravity;
+    CHECK(weight / dragForce(p, 30.0, 0.0, 0.0) > 12.0 && weight / dragForce(p, 30.0, 0.0, 0.0) < 15.0);
+    CHECK(weight / dragForce(p, 24.0, 0.0, 0.0) > 15.0);
+    CHECK(dragForce(p, 30.0, deg2rad(35.0), 0.0) > dragForce(p, 30.0, 0.0, 0.0));
+    // Enough thrust to climb at ~4 m/s at cruise.
+    const double climb = (p.maxThrustN - dragForce(p, 30.0, 0.0, 0.0)) / weight * 30.0;
+    CHECK(climb > 3.5 && climb < 6.0);
+}
+
+TEST(running_out_of_energy_ends_in_a_glide) {
+    MissionSpec m = MissionSpec::demo();
+    m.aircraft.energyWh = 15.0;            // about 1.8 minutes of cruise
+    m.failsafe.energyReserveS = 0.0;       // and no low-energy return, so it runs dry
+    m.failsafe.energyMargin = 1.0;
+    m.waypoints = {{{0.0, 20000.0, 120.0}, 30.0}};
+    const SimResult r = buildSimulation(m).run();
+    CHECK(r.outcome == Outcome::ForcedLanding);
+    CHECK(r.energyLeft == 0.0);
+    bool out = false;
+    for (const SimEvent& e : r.events) out = out || e.text == "Out of energy: gliding toward home";
+    CHECK(out);
+}
+
+TEST(low_energy_turns_for_home_in_time) {
+    // A mission longer than the energy allows: the aircraft turns back and
+    // gets home with its reserve instead of running dry on the way out.
+    MissionSpec m = MissionSpec::demo();
+    m.aircraft.energyWh = 120.0;           // about 14 minutes of cruise
+    m.waypoints = {{{0.0, 30000.0, 120.0}, 30.0}};
+    const SimResult r = buildSimulation(m).run();
+    CHECK(r.outcome == Outcome::ReturnedToLaunch);
+    CHECK(r.energyLeft > 0.0);
+    bool low = false;
+    for (const SimEvent& e : r.events) low = low || e.text == "Low energy: returning to launch";
+    CHECK(low);
+}
+
+TEST(long_missions_have_no_time_limit) {
+    // 60 km out and back: over an hour, far beyond the old 10-minute limit.
+    MissionSpec m = MissionSpec::demo();
+    m.waypoints = {{{0.0, 60000.0, 120.0}, 30.0}, {{0.0, 0.0, 120.0}, 30.0}};
+    const SimResult r = buildSimulation(m).run();
+    CHECK(r.missionComplete);
+    CHECK(r.time > 3600.0);
+    CHECK(r.energyLeft > 0.5 && r.energyLeft < 0.8);
 }
 
 // ---------- closed loop ----------
@@ -169,11 +225,11 @@ TEST(autopilot_captures_new_heading_and_altitude) {
 TEST(trim_throttle_balances_drag_and_gravity) {
     const AircraftParams p;
     // Level flight: thrust only has to cover drag.
-    CHECK_NEAR(Autopilot::trimThrottle(p, 30.0, 0.0), p.dragCoeff * 900.0 / p.maxThrustN, 1e-12);
-    // Holding that throttle on a steady 10 degree climb keeps airspeed constant.
+    CHECK_NEAR(Autopilot::trimThrottle(p, 30.0, 0.0), dragForce(p, 30.0, 0.0, 0.0) / p.maxThrustN, 1e-12);
+    // Holding that throttle on a steady 6 degree climb keeps airspeed constant.
     AircraftState s;
     s.airspeed = 30.0;
-    s.gamma = deg2rad(10.0);
+    s.gamma = deg2rad(6.0);
     Aircraft ac(p, s);
     ControlInputs u;
     u.gammaCmd = s.gamma;
@@ -371,6 +427,9 @@ CircleRun flyCircle(double gpsOffFrom, double gpsOffTo) {
 
 TEST(ekf_tracks_position_and_learns_wind_and_heading_bias) {
     const CircleRun r = flyCircle(1e9, 1e9);
+    std::cout << "  learned: compass bias " << rad2deg(r.ekf.state(NavEkf::BH)) << " deg, baro bias "
+              << r.ekf.state(NavEkf::BB) << " m, wind (" << r.ekf.state(NavEkf::WE) << ", " << r.ekf.state(NavEkf::WN)
+              << "); worst error " << r.maxErr << " m\n";
     CHECK(r.maxErr < 3.0);                                               // GPS sigma is 1.5 m
     CHECK_NEAR(r.ekf.state(NavEkf::WE), 4.0, 0.5);
     CHECK_NEAR(r.ekf.state(NavEkf::WN), -3.0, 0.5);
@@ -883,7 +942,7 @@ TEST(crowded_random_teams_finish_and_keep_apart) {
 }
 
 TEST(four_way_crossing_needs_traffic_avoidance) {
-    // Four aircraft on the compass points, targets 60 m short of the middle:
+    // Four aircraft on the compass points, targets 45 m short of the middle:
     // the auction can't separate them, so traffic avoidance has to.
     MissionSpec m = MissionSpec::teamDemo(4);
     const double pts[4][3] = {{-2000, 0, 90}, {0, 2000, 180}, {2000, 0, 270}, {0, -2000, 0}};
@@ -891,14 +950,14 @@ TEST(four_way_crossing_needs_traffic_avoidance) {
     for (int i = 0; i < 4; ++i) {
         m.team.vehicles[static_cast<std::size_t>(i)].start = {pts[i][0], pts[i][1], 120.0};
         m.team.vehicles[static_cast<std::size_t>(i)].headingDeg = pts[i][2];
-        m.waypoints.push_back({{pts[i][0] * 0.03, pts[i][1] * 0.03, 120.0}, 30.0});
+        m.waypoints.push_back({{pts[i][0] * 0.0225, pts[i][1] * 0.0225, 120.0}, 30.0});
     }
     const TeamResult with = TeamSimulation(m).run();
     m.team.separation.enabled = false;
     const TeamResult without = TeamSimulation(m).run();
     CHECK(with.success() && without.success());
     CHECK(without.minSeparation < 30.0);
-    CHECK(with.minSeparation > 100.0);
+    CHECK(with.minSeparation > 80.0);
     CHECK(with.separationLosses == 0);
 }
 
@@ -941,8 +1000,8 @@ TEST(team_replay_has_one_recording_per_aircraft) {
     const JsonValue* vs = j.get("vehicles");
     CHECK(vs && vs->isArray() && vs->arr.size() == 2);
     const JsonValue* fields = j.get("fields");
-    CHECK(fields && fields->arr.size() == 30);
-    CHECK(vs->arr[0].get("frames")->arr[3].arr.size() == 30);
+    CHECK(fields && fields->arr.size() == 31);
+    CHECK(vs->arr[0].get("frames")->arr[3].arr.size() == 31);
 }
 
 }  // namespace

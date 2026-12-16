@@ -5,7 +5,7 @@
 //                [--euler] [--wind EAST NORTH] [--gusts SIGMA] [--seed N]
 //                [--no-sensors] [--direct] [--fault TYPE START DURATION]
 //                [--origin LAT LON] [--dump-mission]
-//                [--team N] [--drop P] [--no-separation] [--on V]
+//                [--team N] [--drop P] [--no-separation] [--on V] [--energy WH]
 //
 // TYPE is gpsLoss, linkLoss or engineOut; DURATION 0 means until the end.
 // --team N flies the team demo with N aircraft (or use a mission file with
@@ -35,7 +35,7 @@ void usage(const char* argv0) {
                  "       [--euler] [--wind EAST NORTH] [--gusts SIGMA] [--seed N]\n"
                  "       [--no-sensors] [--direct] [--fault TYPE START DURATION]\n"
                  "       [--origin LAT LON] [--dump-mission]\n"
-                 "       [--team N] [--drop P] [--no-separation] [--on V]\n";
+                 "       [--team N] [--drop P] [--no-separation] [--on V] [--energy WH]\n";
 }
 
 }  // namespace
@@ -49,7 +49,7 @@ int main(int argc, char** argv) {
     double originLat = 0.0, originLon = 0.0;
     std::vector<Fault> extraFaults;
     int teamSize = 0, faultVehicle = 1;
-    double drop = -1.0;
+    double drop = -1.0, energyWh = -1.0;
     bool noSeparation = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -97,6 +97,8 @@ int main(int argc, char** argv) {
             }
         } else if (std::strcmp(argv[i], "--drop") == 0 && i + 1 < argc) {
             drop = std::atof(argv[++i]);
+        } else if (std::strcmp(argv[i], "--energy") == 0 && i + 1 < argc) {
+            energyWh = std::atof(argv[++i]);
         } else if (std::strcmp(argv[i], "--no-separation") == 0) {
             noSeparation = true;
         } else if (std::strcmp(argv[i], "--on") == 0 && i + 1 < argc) {
@@ -160,6 +162,12 @@ int main(int argc, char** argv) {
         mission.team.comms.dropRate = drop;
         std::ostringstream n;
         n << mission.name << ", " << std::lround(drop * 100.0) << "% radio loss";
+        mission.name = n.str();
+    }
+    if (energyWh > 0.0) {
+        mission.aircraft.energyWh = energyWh;
+        std::ostringstream n;
+        n << mission.name << ", " << energyWh << " Wh on board";
         mission.name = n.str();
     }
     if (noSeparation) {
@@ -259,12 +267,12 @@ int main(int argc, char** argv) {
               << "  max bank:          " << r.maxBankDeg << " deg\n"
               << "  cross-track:       max " << r.maxCrossTrack << " m, RMS " << r.rmsCrossTrack << " m\n"
               << "  max nav error:     " << r.maxEstError << " m (estimate vs truth)\n"
+              << "  energy left:       " << 100.0 * r.energyLeft << "%\n"
               << "  final position:    E " << s.pos.x << ", N " << s.pos.y << ", alt " << s.pos.z
               << " m\n";
     if (!csvPath.empty()) std::cout << "  log written to:    " << csvPath << '\n';
     if (!replayPath.empty()) {
-        std::cout << "  replay written to: " << replayPath << " (" << recorder.frameCount()
-                  << " frames)\n";
+        std::cout << "  replay written to: " << replayPath << '\n';
     }
 
     return r.missionComplete ? 0 : 2;

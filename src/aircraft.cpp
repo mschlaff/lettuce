@@ -19,6 +19,23 @@ AircraftState addScaled(const AircraftState& s, const StateDerivative& d, double
 
 }  // namespace
 
+double dragForce(const AircraftParams& p, double airspeed, double bank, double gamma) {
+    const double v = std::max(airspeed, p.minAirspeed);
+    const double qS = 0.5 * kAirDensity * v * v * p.wingAreaM2;
+    const double lift = p.massKg * kGravity * std::cos(gamma) / std::max(std::cos(bank), 0.2);
+    const double cl = lift / qS;
+    const double ar = p.wingSpanM * p.wingSpanM / p.wingAreaM2;
+    return qS * (p.cd0 + cl * cl / (kPi * p.oswald * ar));
+}
+
+double powerDraw(const AircraftParams& p, double thrustN, double airspeed) {
+    return thrustN * std::max(airspeed, p.minAirspeed) / p.propEfficiency + p.avionicsW;
+}
+
+double levelPower(const AircraftParams& p, double airspeed) {
+    return powerDraw(p, dragForce(p, airspeed, 0.0, 0.0), airspeed);
+}
+
 StateDerivative Aircraft::derivative(const AircraftState& s, const ControlInputs& u) const {
     const AircraftParams& p = params_;
     const double v = std::max(s.airspeed, p.minAirspeed);
@@ -28,7 +45,7 @@ StateDerivative Aircraft::derivative(const AircraftState& s, const ControlInputs
 
     StateDerivative d;
     const double thrust = engineFailed ? 0.0 : throttle * p.maxThrustN;
-    const double drag = p.dragCoeff * v * v;
+    const double drag = dragForce(p, v, s.bank, s.gamma);
     d.airspeedDot = (thrust - drag) / p.massKg - kGravity * std::sin(s.gamma);
     d.headingDot = kGravity * std::tan(s.bank) / v;
     d.bankDot = (bankCmd - s.bank) / p.tauBank;

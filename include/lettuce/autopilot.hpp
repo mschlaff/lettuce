@@ -20,7 +20,7 @@ struct AutopilotTargets {
 
 struct AutopilotGains {
     PidGains heading{1.2, 0.0, 0.0, -deg2rad(35.0), deg2rad(35.0)};
-    PidGains altitude{0.012, 0.001, 0.0, -deg2rad(15.0), deg2rad(15.0)};
+    PidGains altitude{0.012, 0.001, 0.0, -deg2rad(8.0), deg2rad(8.0)};
     PidGains airspeed{0.08, 0.04, 0.0, 0.0, 1.0};
 
     // Add the throttle the model says is needed to hold the target airspeed

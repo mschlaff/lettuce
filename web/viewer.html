@@ -543,6 +543,10 @@
           <div class="row"><span>Throttle</span><b id="vThr">–</b></div>
           <div class="bar"><i id="thrFill" style="left:0"></i></div>
         </div>
+        <div class="gauge" id="energyGauge">
+          <div class="row"><span>Energy</span><b id="vEnergy">–</b></div>
+          <div class="bar"><i id="energyFill" style="left:0"></i></div>
+        </div>
       </div>
       <div class="section">
         <h2>Navigation</h2>
@@ -604,8 +608,9 @@
       </details>
       <details class="section">
         <summary><h2>Aircraft</h2><span class="sum" id="sumAc"></span></summary>
+        <p class="hint">Defaults are an Altius-600-class aircraft: 12.25 kg, 2.54 m span, about 3.5 h and 375 km at 30 m/s. See the README for which numbers are published and which are estimates.</p>
         <div class="fields" id="acFields"></div>
-        <details><summary>Mass, thrust and response</summary><div class="fields" id="acMore"></div></details>
+        <details><summary>Wing, drag, propulsion and response</summary><div class="fields" id="acMore"></div></details>
       </details>
       <details class="section">
         <summary><h2>Autopilot gains</h2><span class="sum" id="sumAp"></span></summary>
@@ -677,7 +682,7 @@
   const FAULT_LABEL = Object.fromEntries(FAULTS);
   const K95 = 2.45;  // 95% of a 2-D Gaussian lies within 2.45 sigma
   const FONT = (w, s) => `${w} ${s}px 'Barlow Semi Condensed', sans-serif`;
-  const SPEEDS = [1, 5, 20];
+  const SPEEDS = [1, 5, 20, 100, 500];
   const CHANNELS = [
     { label: "Altitude", unit: "m", get: (f, x) => f[x.alt], target: (f, x) => f[x.tgtAlt] },
     { label: "Airspeed", unit: "m/s", get: (f, x) => f[x.speed], target: (f, x) => f[x.tgtSpeed] },
@@ -685,6 +690,7 @@
     { label: "Nav error", unit: "m", needsEst: true,
       get: (f, x) => x.estE === undefined ? 0 : Math.hypot(f[x.estE] - f[x.e], f[x.estN] - f[x.n]),
       bound: (f, x) => x.estE === undefined ? 0 : K95 * Math.max(f[x.sigE], f[x.sigN]) },
+    { label: "Energy", unit: "%", get: (f, x) => (x.energy === undefined ? 100 : f[x.energy] * 100) },
   ];
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const $ = (id) => document.getElementById(id);
@@ -712,11 +718,17 @@
     { name: "Long transit with altitude steps", make: () => {
       const m = withWps("Long transit with altitude steps", [
         [0, 3000, 200, 32], [2000, 5000, 300, 36], [5000, 5000, 250, 38], [6000, 2000, 150, 34], [3000, 0, 100, 30], [0, 0, 100, 28]]);
-      m.sim.maxTime = 1200; return m; } },
+      return m; } },
+    { name: "Long range: 200 km survey loop", make: () => {
+      const m = withWps("Long range: 200 km survey loop", [[0, 25000, 150, 30], [40000, 60000, 150, 30], [75000, 75000, 150, 30], [30000, 30000, 150, 30], [0, 0, 120, 30]]);
+      return m; } },
+    { name: "Too far: low-energy return", make: () => {
+      const m = withWps("Too far: low-energy return", [[0, 120000, 150, 30], [0, 240000, 150, 30], [0, 0, 120, 30]]);
+      return m; } },
     { name: "Tight turns in strong wind (stress test)", make: () => {
       const m = withWps("Tight turns in strong wind", [
         [0, 400, 100, 28], [300, 400, 100, 28], [300, 100, 100, 28], [600, 100, 100, 28], [600, 500, 100, 28], [0, 0, 100, 28]]);
-      m.wind = { speed: 10, fromDeg: 300 }; m.sim.maxTime = 400; return m; } },
+      m.wind = { speed: 10, fromDeg: 300 }; return m; } },
     { name: "Gusty crosswind", make: () => {
       const m = Sim.clone(Sim.DEFAULT_MISSION); m.name = "Gusty crosswind";
       m.wind = { speed: 7, fromDeg: 250 }; m.environment.gustSigma = 2.5; return m; } },
@@ -812,6 +824,7 @@
     if (ghost === run || (run.team && ghost)) setGhost("");
     [...$("ghostSelect").options].forEach((o) => (o.disabled = o.value === String(i) || (o.value !== "" && !!runs[+o.value].team)));
     $("ghostSelect").disabled = !!run.team;
+    autoSpeed();
     const vs = $("vehSelect");
     vs.hidden = !run.team;
     if (run.team) {
@@ -903,6 +916,7 @@
       target: idx.target !== undefined ? a[idx.target] : -1,
       avoid: idx.avoid !== undefined ? a[idx.avoid] : 0,
       heard: idx.heard !== undefined ? a[idx.heard] : 0,
+      energy: idx.energy !== undefined ? a[idx.energy] : null,
       ended: time > fr[fr.length - 1][idx.t] + 1e-6,
     };
   }
@@ -1079,6 +1093,17 @@
     $("bankLimR").style.left = `${pct(lim)}%`;
     $("vThr").textContent = `${Math.round(s.throttle * 100)}%`;
     $("thrFill").style.width = `${s.throttle * 100}%`;
+    $("energyGauge").hidden = s.energy === null;
+    if (s.energy !== null) {
+      let left = "";
+      try {
+        const P = run.mission && run.mission.aircraft;
+        if (P && P.energyWh) left = `, ${fmtTime((s.energy * P.energyWh * 3600) / Sim.levelPower(P, P.cruiseSpeed), false)} left`;
+      } catch { left = ""; }
+      $("vEnergy").textContent = `${(s.energy * 100).toFixed(s.energy < 0.1 ? 1 : 0)}%${left}`;
+      $("energyFill").style.width = `${s.energy * 100}%`;
+      $("energyFill").style.background = s.energy < 0.15 ? "var(--caution)" : "";
+    }
 
     const total = run.waypoints.length;
     const done = s.wp >= total || (run.result.complete && t >= duration() - 1e-6);
@@ -1650,7 +1675,7 @@
 
   function zoomAt(x, y, factor) {
     const [we, wn] = toWorld(x, y);
-    view.scale = Math.min(20, Math.max(0.01, view.scale * factor));
+    view.scale = Math.min(20, Math.max(0.0005, view.scale * factor));
     if (!follow) { view.cx = we - (x - mw / 2) / view.scale; view.cy = wn + (y - mh / 2) / view.scale; }
   }
   function setFollow(on) { follow = on; $("followBtn").setAttribute("aria-pressed", String(on)); }
@@ -1792,6 +1817,12 @@
     });
   }
   segButtons($("speeds"), SPEEDS.map((v) => `${v}×`), SPEEDS.indexOf(speed), (i) => (speed = SPEEDS[i]));
+  // Long flights get a faster default speed, so a replay plays in about two minutes or less.
+  function autoSpeed() {
+    const d = duration();
+    speed = SPEEDS.find((v) => v >= 5 && d / v <= 120) || SPEEDS[SPEEDS.length - 1];
+    [...$("speeds").children].forEach((c, i) => c.setAttribute("aria-pressed", String(SPEEDS[i] === speed)));
+  }
   segButtons($("channels"), CHANNELS.map((c) => c.label), 0, (i) => { channel = i; render(); });
 
   function updatePlayIcon() {
@@ -1817,8 +1848,9 @@
       ["e", "East (m)", 10], ["n", "North (m)", 10], ["alt", "Altitude (m)", 5],
       ["headingDeg", "Heading (°)", 1], ["speed", "Airspeed (m/s)", 0.5],
     ],
-    acMain: [["maxBankDeg", "Max bank (°)", 1], ["maxGammaDeg", "Max climb angle (°)", 1], ["minAirspeed", "Stall guard (m/s)", 0.5]],
-    acMore: [["massKg", "Mass (kg)", 0.5], ["maxThrustN", "Max thrust (N)", 1], ["dragCoeff", "Drag coefficient", 0.001], ["tauBank", "Roll response (s)", 0.05], ["tauGamma", "Pitch response (s)", 0.05]],
+    acMain: [["cruiseSpeed", "Cruise speed (m/s)", 1], ["energyWh", "Energy on board (Wh)", 10], ["maxBankDeg", "Max bank (°)", 1], ["maxGammaDeg", "Max climb angle (°)", 1], ["minAirspeed", "Stall guard (m/s)", 0.5]],
+    acMore: [["massKg", "Mass (kg)", 0.25], ["wingSpanM", "Wing span (m)", 0.01], ["wingAreaM2", "Wing area (m²)", 0.01], ["cd0", "Zero-lift drag (CD0)", 0.001], ["oswald", "Span efficiency", 0.01],
+      ["maxThrustN", "Max thrust (N)", 1], ["propEfficiency", "Propulsion efficiency", 0.01], ["avionicsW", "Payload and avionics (W)", 1], ["tauBank", "Roll response (s)", 0.05], ["tauGamma", "Pitch response (s)", 0.05]],
     ap: [["heading", "kp", "Heading P"], ["altitude", "kp", "Altitude P"], ["altitude", "ki", "Altitude I"], ["airspeed", "kp", "Speed P"], ["airspeed", "ki", "Speed I"], ["heading", "ki", "Heading I"]],
     env: [["gustSigma", "Gusts (m/s)", 0.5], ["gustTau", "Gust length (s)", 0.5]],
     fs: [["gpsHoldAfter", "Hold after no GPS (s)", 1], ["gpsRtlAfter", "Go home after no GPS (s)", 5], ["linkRtlAfter", "Go home after no link (s)", 1],
@@ -1848,8 +1880,7 @@
       <label>Integrator <select id="sim_integrator"><option>RK4</option><option>Euler</option></select></label>
       ${numField("sim_physicsHz", "Physics rate (Hz)", plan.sim.physicsHz, 10)}
       <label>Control rate <select id="sim_controlDivider">${[1, 2, 4, 5, 10].map((d) => `<option value="${d}">every ${d} physics step${d > 1 ? "s" : ""}</option>`).join("")}</select></label>
-      ${numField("sim_acceptanceRadius", "Waypoint radius (m)", plan.sim.acceptanceRadius, 5)}
-      ${numField("sim_maxTime", "Time limit (s)", plan.sim.maxTime, 30, "wide")}`;
+      ${numField("sim_acceptanceRadius", "Waypoint radius (m)", plan.sim.acceptanceRadius, 5)}`;
     for (const [key, sec] of SECTIONS) {
       const html = FIELD_DEFS[key].map(([k, l, st]) => numField(`${PREFIX[key]}_${k}`, l, plan[sec][k], st)).join("");
       const head = key === "sn" ? checkField("sn_enabled", "Simulate sensors and the EKF", "Off: the autopilot sees the true state")
@@ -1869,7 +1900,6 @@
     $("sim_physicsHz").value = plan.sim.physicsHz;
     $("sim_controlDivider").value = String(plan.sim.controlDivider);
     $("sim_acceptanceRadius").value = plan.sim.acceptanceRadius;
-    $("sim_maxTime").value = plan.sim.maxTime;
     $("wSpeed").value = plan.wind.speed; $("wSpeedRange").value = plan.wind.speed; $("wFrom").value = plan.wind.fromDeg;
     for (const [key, sec] of SECTIONS) FIELD_DEFS[key].forEach(([k]) => ($(`${PREFIX[key]}_${k}`).value = +plan[sec][k]));
     $("sn_enabled").checked = plan.sensors.enabled !== false;
@@ -2231,6 +2261,10 @@
       ["Waypoints", plan.waypoints.length],
       ["Route length", fmtDist(d)],
       ["Rough flight time", plan.waypoints.length ? fmtTime(est, false) : "–"],
+      ["Endurance at cruise", (() => {
+        try { const P = { ...plan.aircraft }; const sec = (P.energyWh * 3600) / Sim.levelPower(P, P.cruiseSpeed);
+          return `${fmtTime(sec, false)}, ${fmtDist(sec * P.cruiseSpeed)}${est > 0.9 * sec ? " (too short!)" : ""}`; } catch { return "–"; }
+      })()],
       ["Min turn radius", `${turnR.toFixed(0)} m`],
       ["Wind", plan.wind.speed ? `${plan.wind.speed} m/s from ${Math.round(plan.wind.fromDeg)}°${plan.environment.gustSigma ? ", gusty" : ""}` : plan.environment.gustSigma ? "Gusty" : "Calm"],
       ["Faults", plan.faults.length ? `${plan.faults.length} scheduled` : "None"],
@@ -2290,13 +2324,64 @@
       ? `Reset. Removed ${removed} run${removed === 1 ? "" : "s"}, cleared comparisons and restored the default mission.`
       : "Reset. Cleared comparisons and restored the default mission.");
   }
-  function runPlan() {
-    let replay;
+  // Flights run in a background worker when the page has the engine inlined
+  // (the built page), so a multi-hour flight doesn't freeze the console.
+  // Otherwise, or if the browser won't start a worker, they run here.
+  let simWorker = null, simJob = 0, flying = false;
+  function getWorker() {
+    if (simWorker !== null) return simWorker || null;
+    const src = document.getElementById("engine-src");
+    if (!src || !src.textContent.trim()) { simWorker = false; return null; }
     try {
-      replay = Sim.simulate(plan);
+      const code = `${src.textContent}
+self.onmessage = (e) => {
+  try { self.postMessage({ id: e.data.id, replay: self.Lettuce.simulate(e.data.mission) }); }
+  catch (err) { self.postMessage({ id: e.data.id, error: String((err && err.message) || err) }); }
+};`;
+      simWorker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+    } catch { simWorker = false; }
+    return simWorker || null;
+  }
+  function simulateAsync(mission) {
+    const here = () => new Promise((res, rej) => setTimeout(() => { try { res(Sim.simulate(mission)); } catch (e) { rej(e); } }, 30));
+    const w = getWorker();
+    if (!w) return here();
+    const id = ++simJob;
+    return new Promise((res, rej) => {
+      const cleanup = () => { w.removeEventListener("message", onMsg); w.removeEventListener("error", onErr); };
+      const onMsg = (e) => {
+        if (!e.data || e.data.id !== id) return;
+        cleanup();
+        if (e.data.error) rej(new Error(e.data.error)); else res(e.data.replay);
+      };
+      const onErr = (e) => { e.preventDefault(); cleanup(); simWorker = false; here().then(res, rej); };
+      w.addEventListener("message", onMsg);
+      w.addEventListener("error", onErr);
+      w.postMessage({ id, mission: Sim.clone(mission) });
+    });
+  }
+
+  async function runPlan() {
+    if (flying) return;
+    try {
+      Sim.normalizeMission(plan);
     } catch (e) {
       $("planErr").textContent = `Can't run this mission: ${e.message}.`;
       return;
+    }
+    flying = true;
+    const btn = $("runBtn"), label = btn.textContent;
+    btn.disabled = true; btn.textContent = "Flying…";
+    const slow = setTimeout(() => toast("Flying the mission. Long flights take a few seconds."), 700);
+    let replay;
+    try {
+      replay = await simulateAsync(plan);
+    } catch (e) {
+      $("planErr").textContent = `Can't run this mission: ${e.message}.`;
+      return;
+    } finally {
+      clearTimeout(slow);
+      flying = false; btn.disabled = false; btn.textContent = label;
     }
     customCount++;
     replay.name = `${plan.name || "Custom mission"} (run ${customCount})`;
@@ -2614,8 +2699,9 @@
 
   // ================================================================ formatting
   function fmtTime(sec, tenths) {
-    const m = Math.floor(sec / 60), s = sec - m * 60;
-    return `${m}:${(tenths ? s.toFixed(1) : Math.floor(s).toString()).padStart(tenths ? 4 : 2, "0")}`;
+    const h = Math.floor(sec / 3600), m = Math.floor((sec - h * 3600) / 60), s = sec - h * 3600 - m * 60;
+    const ss = (tenths ? s.toFixed(1) : Math.floor(s).toString()).padStart(tenths ? 4 : 2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
   }
   function fmtDist(m) { return m >= 1000 ? `${(m / 1000).toFixed(m % 1000 ? 1 : 0)} km` : `${Math.round(m)} m`; }
   function fmtKm(m) { return Math.abs(m) >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`; }

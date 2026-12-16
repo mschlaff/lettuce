@@ -51,7 +51,8 @@ def main():
             sys.exit(f"viewer template is missing: {needle}")
 
     engine = ENGINE.read_text().replace("</script", "<\\/script")
-    html = html.replace(ENGINE_TAG, f"<script>\n{engine}\n</script>")
+    # The id lets the console start the same engine in a background worker.
+    html = html.replace(ENGINE_TAG, f'<script id="engine-src">\n{engine}\n</script>')
 
     # Compact JSON, and make sure it can't close the <script> tag early.
     data = {"runs": runs}

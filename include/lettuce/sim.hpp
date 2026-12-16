@@ -42,7 +42,9 @@ struct EnvironmentConfig {
 struct SimConfig {
     double physicsDt = 0.01;     // 100 Hz physics
     int controlDivider = 2;      // control runs every N physics steps (50 Hz)
-    double maxTime = 600.0;      // s, safety stop
+    // Not a mission time limit (missions end when done or out of energy):
+    // only a guard against a bug looping forever, far past any endurance.
+    double maxTime = 86400.0;
     Integrator integrator = Integrator::RK4;
     SensorConfig sensors;
     EnvironmentConfig environment;
@@ -67,6 +69,7 @@ struct Frame {
     int target = -1;           // target being flown to, or -1
     bool avoiding = false;     // turning away from traffic
     unsigned heard = 0;        // bit j set: heard from aircraft j in the last second
+    double energy = 1.0;       // fraction of the energy left
 };
 
 using FrameObserver = std::function<void(const Frame&)>;
@@ -88,6 +91,7 @@ struct SimResult {
     long navChecks = 0;
     long navInside = 0;
     double navCoverage() const { return navChecks ? static_cast<double>(navInside) / static_cast<double>(navChecks) : 1.0; }
+    double energyLeft = 1.0;     // fraction of the energy left at the end
     std::vector<SimEvent> events;
 };
 
@@ -161,6 +165,8 @@ private:
     Vec3 gust_;
     double gustA_ = 0.0, gustB_ = 0.0;
     bool gpsLost_ = false, linkLost_ = false, engineFailed_ = false;
+    double energyJ_ = 0.0, capacityJ_ = 1.0, cruisePowerW_ = 1.0;
+    bool outOfEnergy_ = false;
     bool finished_ = false;
     Health health_;
     Frame f_;

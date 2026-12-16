@@ -53,7 +53,7 @@ struct SeparationConfig {
     bool enabled = true;
     double minDistance = 120.0;    // m, horizontal
     double verticalBuffer = 30.0;  // m, aircraft further apart than this vertically don't conflict
-    double lookahead = 20.0;       // s
+    double lookahead = 30.0;       // s
     double turnDeg = 45.0;         // course offset when giving way
 };
 
@@ -86,7 +86,7 @@ struct MissionSpec {
     // Carlo runs disperse the true aircraft but keep this nominal, which
     // tests robustness to model error.
     bool hasAssumedModel = false;
-    double assumedMassKg = 12.0, assumedMaxThrustN = 60.0, assumedDragCoeff = 0.03;
+    double assumedMassKg = 12.25, assumedMaxThrustN = 28.0, assumedCd0 = 0.040;
     GuidanceConfig guidance;
     FailsafeConfig failsafe;
     SimConfig sim;   // includes sensors, environment (gusts) and faults

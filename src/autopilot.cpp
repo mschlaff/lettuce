@@ -11,13 +11,13 @@ constexpr double kGlideSpeedGain = 0.03;  // rad of flight path angle per m/s of
 
 double Autopilot::trimThrottle(const AircraftParams& p, double airspeed, double gamma) {
     const double v = std::max(airspeed, p.minAirspeed);
-    const double required = p.dragCoeff * v * v + p.massKg * kGravity * std::sin(gamma);
+    const double required = dragForce(p, v, 0.0, gamma) + p.massKg * kGravity * std::sin(gamma);
     return clamp(required / p.maxThrustN, 0.0, 1.0);
 }
 
 double Autopilot::glideAngle(const AircraftParams& p, double airspeed) {
     const double v = std::max(airspeed, p.minAirspeed);
-    return std::asin(clamp(-p.dragCoeff * v * v / (p.massKg * kGravity), -1.0, 1.0));
+    return std::asin(clamp(-dragForce(p, v, 0.0, 0.0) / (p.massKg * kGravity), -1.0, 1.0));
 }
 
 ControlInputs Autopilot::update(const NavState& nav, const AutopilotTargets& t, double dt) {

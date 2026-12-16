@@ -108,12 +108,19 @@ AutopilotTargets Navigator::update(const NavState& nav, const Health& h, double 
 
     // --- failsafes -------------------------------------------------------
     if (!h.engineOk && mode_ != FlightMode::Glide) {
-        setMode(FlightMode::Glide, t, "failsafe", "Engine failure: gliding toward home", events);
+        setMode(FlightMode::Glide, t, "failsafe",
+                h.outOfEnergy ? "Out of energy: gliding toward home" : "Engine failure: gliding toward home", events);
     } else if (h.engineOk && mode_ == FlightMode::Glide) {
         rtlStart_ = p;
         setMode(FlightMode::ReturnToLaunch, t, "recovered", "Engine restored: returning to launch", events);
     } else if (mode_ == FlightMode::Mission || mode_ == FlightMode::Hold) {
-        if (h.linkAge >= f_.linkRtlAfter) {
+        // Energy: enough left to get home (into the estimated wind) with a margin and a reserve?
+        const double toHome = std::hypot(home_.x - p.x, home_.y - p.y);
+        const double groundSpeed = std::max(10.0, nav.airspeed - std::hypot(nav.windE, nav.windN));
+        if (h.energyLeftS < f_.energyMargin * toHome / groundSpeed + f_.energyReserveS) {
+            rtlStart_ = p;
+            setMode(FlightMode::ReturnToLaunch, t, "failsafe", "Low energy: returning to launch", events);
+        } else if (h.linkAge >= f_.linkRtlAfter) {
             rtlStart_ = p;
             setMode(FlightMode::ReturnToLaunch, t, "failsafe", "Lost link: returning to launch", events);
         } else if (h.gpsAge >= f_.gpsRtlAfter) {

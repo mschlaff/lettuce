@@ -58,6 +58,11 @@ void Simulation::begin(std::ostream* csv) {
     gustB_ = std::sqrt(1.0 - gustA_ * gustA_);
 
     gpsLost_ = linkLost_ = engineFailed_ = false;
+    const AircraftParams& ap = ac_.params();
+    capacityJ_ = ap.energyWh * 3600.0;
+    energyJ_ = capacityJ_;
+    cruisePowerW_ = levelPower(ap, ap.cruiseSpeed);
+    outOfEnergy_ = false;
     finished_ = false;
     health_ = {};
     f_ = Frame{};
@@ -94,8 +99,10 @@ bool Simulation::step() {
         engineFailed_ = engineNow;
         health_.gpsAge = gpsLost_ ? health_.gpsAge + controlDt_ : 0.0;
         health_.linkAge = linkLost_ ? health_.linkAge + controlDt_ : 0.0;
-        health_.engineOk = !engineFailed_;
-        ac_.engineFailed = engineFailed_;
+        health_.engineOk = !engineFailed_ && !outOfEnergy_;
+        health_.outOfEnergy = outOfEnergy_;
+        health_.energyLeftS = energyJ_ / cruisePowerW_;
+        ac_.engineFailed = engineFailed_ || outOfEnergy_;
 
         // Gusts: first-order Gauss-Markov (a simplified Dryden model).
         if (env.gustSigma > 0.0) {
@@ -131,7 +138,8 @@ bool Simulation::step() {
         f.mode = nav_.mode();
         f.gpsOk = !gpsLost_;
         f.linkOk = !linkLost_;
-        f.engineOk = !engineFailed_;
+        f.engineOk = !engineFailed_ && !outOfEnergy_;
+        f.energy = energyJ_ / capacityJ_;
 
         if (nav_.done()) {
             r_.time = t;
@@ -177,6 +185,16 @@ bool Simulation::step() {
     ac_.step(u_, cfg_.physicsDt, cfg_.integrator);
 
     const AircraftState& s = ac_.state();
+    // Energy: propulsion power for the thrust being made, plus avionics.
+    if (!outOfEnergy_) {
+        const double thrust = ac_.engineFailed ? 0.0 : clamp(u_.throttle, 0.0, 1.0) * ac_.params().maxThrustN;
+        energyJ_ -= powerDraw(ac_.params(), thrust, s.airspeed) * cfg_.physicsDt;
+        if (energyJ_ <= 0.0) {
+            energyJ_ = 0.0;
+            outOfEnergy_ = true;
+            r_.events.push_back({t + cfg_.physicsDt, "fault", "Out of energy"});
+        }
+    }
     r_.minAltitude = std::min(r_.minAltitude, s.pos.z);
     r_.maxBankDeg = std::max(r_.maxBankDeg, std::abs(rad2deg(s.bank)));
     r_.time = t + cfg_.physicsDt;
@@ -187,7 +205,7 @@ bool Simulation::step() {
         const Vec3& home = nav_.home();
         const double fromHome = std::hypot(s.pos.x - home.x, s.pos.y - home.y);
         const std::string dist = std::to_string(std::lround(fromHome)) + " m from launch";
-        if (engineFailed_) {
+        if (engineFailed_ || outOfEnergy_) {
             r_.outcome = Outcome::ForcedLanding;
             r_.events.push_back({r_.time, "end", fromHome <= 1.5 * nav_.loiterRadius()
                                                      ? "Glided home: landed " + dist
@@ -210,11 +228,12 @@ SimResult Simulation::finish() {
     SimResult r = r_;
     if (r.outcome == Outcome::Running) {
         r.outcome = Outcome::TimeLimit;
-        r.events.push_back({r.time, "end", "Time limit reached"});
+        r.events.push_back({r.time, "end", "Stopped at the 24-hour simulation cap"});
     }
     r.missionComplete = r.outcome == Outcome::Complete;
     r.outcomeText = r.events.back().text;
     r.waypointsReached = nav_.reachedCount();
+    r.energyLeft = energyJ_ / capacityJ_;
     r.rmsCrossTrack = xteCount_ > 0 ? std::sqrt(xteSumSq_ / static_cast<double>(xteCount_)) : 0.0;
     return r;
 }

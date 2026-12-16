@@ -62,7 +62,9 @@ struct FailsafeConfig {
     double gpsRtlAfter = 30.0;   // s without GPS before returning home on dead reckoning
     double linkRtlAfter = 10.0;  // s without the command link before returning home
     double rtlAltitude = 120.0;  // m
-    double glideSpeed = 20.0;    // m/s, engine-out glide speed
+    double glideSpeed = 24.0;    // m/s, engine-out glide speed (best glide, with a stall margin)
+    double energyReserveS = 300.0;  // s of cruise to have left on arrival home
+    double energyMargin = 1.3;      // on the estimated time to get home
 };
 
 enum class FlightMode { Mission = 0, Hold = 1, ReturnToLaunch = 2, Glide = 3 };
@@ -76,6 +78,8 @@ struct Health {
     double gpsAge = 0.0;   // s since the GPS receiver last had a fix
     double linkAge = 0.0;  // s since the last command-link message
     bool engineOk = true;
+    bool outOfEnergy = false;
+    double energyLeftS = 1e18;  // s of cruise flight the remaining energy allows
 };
 
 struct SimEvent {

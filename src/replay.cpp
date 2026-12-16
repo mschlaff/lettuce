@@ -57,7 +57,8 @@ void writeResult(std::ostream& out, const SimResult& result) {
         << ", \"minAltitude\": " << result.minAltitude << ", \"maxBankDeg\": " << result.maxBankDeg
         << ", \"maxEstError\": " << result.maxEstError << ", \"maxCrossTrack\": " << result.maxCrossTrack
         << ", \"rmsCrossTrack\": " << result.rmsCrossTrack
-        << ", \"navCoverage\": " << std::setprecision(4) << result.navCoverage() << std::setprecision(2) << "}";
+        << ", \"navCoverage\": " << std::setprecision(4) << result.navCoverage()
+        << ", \"energyLeft\": " << result.energyLeft << std::setprecision(2) << "}";
 }
 
 void writeWaypoints(std::ostream& out, const std::vector<Waypoint>& wps) {
@@ -82,12 +83,21 @@ const char* kFields =
     "\"t\", \"e\", \"n\", \"alt\", \"speed\", \"heading\", \"bank\", "
     "\"gamma\", \"throttle\", \"tgtHeading\", \"tgtAlt\", \"tgtSpeed\", \"wp\", "
     "\"estE\", \"estN\", \"estAlt\", \"sigE\", \"sigN\", \"corr\", \"windE\", \"windN\", "
-    "\"trueWindE\", \"trueWindN\", \"mode\", \"gps\", \"link\", \"engine\"";
+    "\"trueWindE\", \"trueWindN\", \"mode\", \"gps\", \"link\", \"engine\", \"energy\"";
 
-void writeFrames(std::ostream& out, const std::vector<Frame>& frames, bool team, const char* indent) {
+// Long flights are thinned to at most this many frames per aircraft (every
+// k-th frame, plus the last), so a four-hour replay still loads quickly.
+constexpr std::size_t kMaxReplayFrames = 10000;
+
+void writeFrames(std::ostream& out, const std::vector<Frame>& all, bool team, const char* indent) {
+    std::vector<const Frame*> frames;
+    const std::size_t stride = (all.size() + kMaxReplayFrames - 1) / kMaxReplayFrames;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (stride <= 1 || i % stride == 0 || i + 1 == all.size()) frames.push_back(&all[i]);
+    }
     out << "[\n";
     for (std::size_t i = 0; i < frames.size(); ++i) {
-        const Frame& f = frames[i];
+        const Frame& f = *frames[i];
         const AircraftState& s = f.state;
         out << indent << "[" << std::setprecision(2) << f.time << ',' << s.pos.x << ',' << s.pos.y << ','
             << s.pos.z << ',' << s.airspeed << ',' << rad2deg(s.heading) << ','
@@ -98,7 +108,7 @@ void writeFrames(std::ostream& out, const std::vector<Frame>& frames, bool team,
             << ',' << f.nav.sigN << ',' << std::setprecision(3) << f.nav.corrEN << std::setprecision(2)
             << ',' << f.nav.windE << ',' << f.nav.windN << ',' << f.wind.x << ',' << f.wind.y
             << ',' << static_cast<int>(f.mode) << ',' << (f.gpsOk ? 1 : 0) << ',' << (f.linkOk ? 1 : 0)
-            << ',' << (f.engineOk ? 1 : 0);
+            << ',' << (f.engineOk ? 1 : 0) << ',' << std::setprecision(4) << f.energy << std::setprecision(2);
         if (team) out << ',' << f.target << ',' << (f.avoiding ? 1 : 0) << ',' << f.heard;
         out << ']' << (i + 1 < frames.size() ? ",\n" : "\n");
     }

@@ -133,7 +133,15 @@ MissionSpec parseMission(const std::string& text) {
     AircraftParams& p = m.aircraft;
     p.massKg = ac.number("massKg", p.massKg);
     p.maxThrustN = ac.number("maxThrustN", p.maxThrustN);
-    p.dragCoeff = ac.number("dragCoeff", p.dragCoeff);
+    // (An older "dragCoeff" key, from the lumped drag model, is ignored.)
+    p.wingSpanM = ac.number("wingSpanM", p.wingSpanM);
+    p.wingAreaM2 = ac.number("wingAreaM2", p.wingAreaM2);
+    p.cd0 = ac.number("cd0", p.cd0);
+    p.oswald = ac.number("oswald", p.oswald);
+    p.energyWh = ac.number("energyWh", p.energyWh);
+    p.propEfficiency = ac.number("propEfficiency", p.propEfficiency);
+    p.avionicsW = ac.number("avionicsW", p.avionicsW);
+    p.cruiseSpeed = ac.number("cruiseSpeed", p.cruiseSpeed);
     p.tauBank = ac.number("tauBank", p.tauBank);
     p.tauGamma = ac.number("tauGamma", p.tauGamma);
     p.maxBankRad = deg2rad(ac.number("maxBankDeg", rad2deg(p.maxBankRad)));
@@ -150,8 +158,8 @@ MissionSpec parseMission(const std::string& text) {
         m.hasAssumedModel = true;
         m.assumedMassKg = am->number("massKg", p.massKg);
         m.assumedMaxThrustN = am->number("maxThrustN", p.maxThrustN);
-        m.assumedDragCoeff = am->number("dragCoeff", p.dragCoeff);
-        require(m.assumedMassKg > 0.0 && m.assumedMaxThrustN > 0.0 && m.assumedDragCoeff > 0.0,
+        m.assumedCd0 = am->number("cd0", p.cd0);
+        require(m.assumedMassKg > 0.0 && m.assumedMaxThrustN > 0.0 && m.assumedCd0 > 0.0,
                 "assumedModel values must be positive");
     }
 
@@ -162,7 +170,8 @@ MissionSpec parseMission(const std::string& text) {
     const double physicsHz = sim.number("physicsHz", 100.0);
     m.sim.physicsDt = 1.0 / physicsHz;
     m.sim.controlDivider = static_cast<int>(sim.number("controlDivider", 2.0));
-    m.sim.maxTime = sim.number("maxTime", 600.0);
+    // Missions have no time limit: a flight ends when it's done or out of
+    // energy. (An older "maxTime" key is ignored.)
     GuidanceConfig& g = m.guidance;
     g.acceptanceRadius = sim.number("acceptanceRadius", 60.0);
 
@@ -202,6 +211,8 @@ MissionSpec parseMission(const std::string& text) {
     f.linkRtlAfter = fs.number("linkRtlAfter", f.linkRtlAfter);
     f.rtlAltitude = fs.number("rtlAltitude", f.rtlAltitude);
     f.glideSpeed = fs.number("glideSpeed", f.glideSpeed);
+    f.energyReserveS = fs.number("energyReserveS", f.energyReserveS);
+    f.energyMargin = fs.number("energyMargin", f.energyMargin);
 
     if (const JsonValue* faults = root.get("faults")) {
         require(faults->isArray(), "\"faults\" must be an array");
@@ -279,8 +290,13 @@ MissionSpec parseMission(const std::string& text) {
     require(!m.waypoints.empty(), "mission needs at least one waypoint");
     require(physicsHz >= 10.0 && physicsHz <= 1000.0, "physicsHz must be between 10 and 1000");
     require(m.sim.controlDivider >= 1 && m.sim.controlDivider <= 50, "controlDivider must be 1-50");
-    require(m.sim.maxTime > 0.0 && m.sim.maxTime <= 7200.0, "maxTime must be 0-7200 s");
-    require(p.massKg > 0.0 && p.maxThrustN > 0.0 && p.dragCoeff > 0.0, "mass, thrust and drag must be positive");
+    require(p.massKg > 0.0 && p.maxThrustN > 0.0 && p.cd0 > 0.0, "mass, thrust and cd0 must be positive");
+    require(p.wingSpanM > 0.0 && p.wingAreaM2 > 0.0, "wing span and area must be positive");
+    require(p.oswald > 0.0 && p.oswald <= 1.0, "oswald must be 0-1");
+    require(p.energyWh > 0.0, "energyWh must be positive");
+    require(p.propEfficiency > 0.0 && p.propEfficiency <= 1.0, "propEfficiency must be 0-1");
+    require(p.avionicsW >= 0.0, "avionicsW can't be negative");
+    require(p.cruiseSpeed >= p.minAirspeed, "cruiseSpeed is below minAirspeed");
     require(p.tauBank > 0.0 && p.tauGamma > 0.0, "time constants must be positive");
     require(p.maxBankRad > 0.0 && p.maxBankRad < deg2rad(80.0), "maxBankDeg must be 0-80");
     require(p.maxGammaRad > 0.0 && p.maxGammaRad < deg2rad(45.0), "maxGammaDeg must be 0-45");
@@ -303,6 +319,8 @@ MissionSpec parseMission(const std::string& text) {
     require(f.gpsRtlAfter > f.gpsHoldAfter, "gpsRtlAfter must be longer than gpsHoldAfter");
     require(f.rtlAltitude >= 20.0 && f.rtlAltitude <= 3000.0, "rtlAltitude must be 20-3000 m");
     require(f.glideSpeed >= p.minAirspeed, "glideSpeed is below minAirspeed");
+    require(f.energyReserveS >= 0.0, "energyReserveS can't be negative");
+    require(f.energyMargin >= 1.0, "energyMargin must be at least 1");
     return m;
 }
 
@@ -336,11 +354,15 @@ std::string missionToJson(const MissionSpec& m, int indent) {
       << ", \"speed\": " << m.startSpeed << "},\n"
       << i1 << "\"wind\": {\"speed\": " << m.windSpeed << ", \"fromDeg\": " << m.windFromDeg << "},\n"
       << i1 << "\"aircraft\": {\"massKg\": " << m.aircraft.massKg
-      << ", \"maxThrustN\": " << m.aircraft.maxThrustN << ", \"dragCoeff\": " << m.aircraft.dragCoeff
+      << ", \"wingSpanM\": " << m.aircraft.wingSpanM << ", \"wingAreaM2\": " << m.aircraft.wingAreaM2
+      << ", \"cd0\": " << m.aircraft.cd0 << ", \"oswald\": " << m.aircraft.oswald
+      << ", \"maxThrustN\": " << m.aircraft.maxThrustN
       << ", \"tauBank\": " << m.aircraft.tauBank << ", \"tauGamma\": " << m.aircraft.tauGamma
       << ", \"maxBankDeg\": " << rad2deg(m.aircraft.maxBankRad)
       << ", \"maxGammaDeg\": " << rad2deg(m.aircraft.maxGammaRad)
-      << ", \"minAirspeed\": " << m.aircraft.minAirspeed << "},\n"
+      << ", \"minAirspeed\": " << m.aircraft.minAirspeed << ", \"cruiseSpeed\": " << m.aircraft.cruiseSpeed
+      << ", \"energyWh\": " << m.aircraft.energyWh << ", \"propEfficiency\": " << m.aircraft.propEfficiency
+      << ", \"avionicsW\": " << m.aircraft.avionicsW << "},\n"
       << i1 << "\"autopilot\": {\"heading\": ";
     gains(m.autopilot.heading);
     o << ", \"altitude\": ";
@@ -350,12 +372,12 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     o << ", \"throttleFeedForward\": " << (m.autopilot.throttleFeedForward ? "true" : "false");
     if (m.hasAssumedModel) {
         o << ", \"assumedModel\": {\"massKg\": " << m.assumedMassKg << ", \"maxThrustN\": " << m.assumedMaxThrustN
-          << ", \"dragCoeff\": " << m.assumedDragCoeff << "}";
+          << ", \"cd0\": " << m.assumedCd0 << "}";
     }
     o << "},\n"
       << i1 << "\"sim\": {\"integrator\": \"" << (m.sim.integrator == Integrator::RK4 ? "RK4" : "Euler")
       << "\", \"physicsHz\": " << 1.0 / m.sim.physicsDt << ", \"controlDivider\": " << m.sim.controlDivider
-      << ", \"maxTime\": " << m.sim.maxTime << ", \"acceptanceRadius\": " << m.guidance.acceptanceRadius << "},\n";
+      << ", \"acceptanceRadius\": " << m.guidance.acceptanceRadius << "},\n";
     const GuidanceConfig& g = m.guidance;
     o << i1 << "\"guidance\": {\"pathFollowing\": " << (g.pathFollowing ? "true" : "false")
       << ", \"pathGain\": " << g.pathGain << ", \"approachDeg\": " << rad2deg(g.approachRad)
@@ -373,7 +395,8 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     const FailsafeConfig& f = m.failsafe;
     o << i1 << "\"failsafe\": {\"gpsHoldAfter\": " << f.gpsHoldAfter << ", \"gpsRtlAfter\": " << f.gpsRtlAfter
       << ", \"linkRtlAfter\": " << f.linkRtlAfter << ", \"rtlAltitude\": " << f.rtlAltitude
-      << ", \"glideSpeed\": " << f.glideSpeed << "},\n";
+      << ", \"glideSpeed\": " << f.glideSpeed << ", \"energyReserveS\": " << f.energyReserveS
+      << ", \"energyMargin\": " << f.energyMargin << "},\n";
     o << i1 << "\"faults\": [";
     for (std::size_t i = 0; i < m.sim.faults.size(); ++i) {
         const Fault& ft = m.sim.faults[i];
@@ -437,7 +460,7 @@ Simulation buildSimulation(const MissionSpec& m) {
         AircraftParams assumed = m.aircraft;
         assumed.massKg = m.assumedMassKg;
         assumed.maxThrustN = m.assumedMaxThrustN;
-        assumed.dragCoeff = m.assumedDragCoeff;
+        assumed.cd0 = m.assumedCd0;
         sim.setAutopilotModel(assumed);
     }
     return sim;

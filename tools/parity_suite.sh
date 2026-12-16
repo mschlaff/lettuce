@@ -25,6 +25,9 @@ scenarios=(
   "--fault linkLoss 80 0"
   "--fault engineOut 100 0"
   "--fault engineOut 30 0 --gusts 1.5"
+  "--energy 20 --wind 5 2"
+  "--energy 8"
+  "--fault engineOut 60 15"
 )
 
 failed=0
@@ -63,6 +66,10 @@ done
 i=$((i + 1))
 "$BIN" --mission "$(dirname "$0")/../examples/crowded-team.json" --replay "$DIR/crowd.json" > /dev/null || [ $? -eq 2 ]
 node "$(dirname "$0")/team_parity.js" "$(dirname "$0")/../examples/crowded-team.json" "$DIR/crowd.json" || failed=$((failed + 1))
+
+# A two-hour, 200 km flight: long-range energy use and replay thinning.
+"$BIN" --mission "$(dirname "$0")/../examples/long-range.json" --replay "$DIR/long.json" > /dev/null
+node "$(dirname "$0")/parity.js" "$(dirname "$0")/../examples/long-range.json" "$DIR/long.json" || failed=$((failed + 1))
 
 echo
 if [ "$failed" -ne 0 ]; then

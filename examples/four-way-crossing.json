@@ -17,48 +17,6 @@
     "speed": 0,
     "fromDeg": 0
   },
-  "aircraft": {
-    "massKg": 12,
-    "maxThrustN": 60,
-    "dragCoeff": 0.03,
-    "tauBank": 0.5,
-    "tauGamma": 1,
-    "maxBankDeg": 35,
-    "maxGammaDeg": 15,
-    "minAirspeed": 15
-  },
-  "autopilot": {
-    "heading": {
-      "kp": 1.2,
-      "ki": 0,
-      "kd": 0
-    },
-    "altitude": {
-      "kp": 0.012,
-      "ki": 0.001,
-      "kd": 0
-    },
-    "airspeed": {
-      "kp": 0.08,
-      "ki": 0.04,
-      "kd": 0
-    },
-    "throttleFeedForward": true,
-    "assumedModel": null
-  },
-  "sim": {
-    "integrator": "RK4",
-    "physicsHz": 100,
-    "controlDivider": 2,
-    "maxTime": 600,
-    "acceptanceRadius": 60
-  },
-  "guidance": {
-    "pathFollowing": true,
-    "pathGain": 0.015,
-    "approachDeg": 60,
-    "loiterRadius": 200
-  },
   "sensors": {
     "enabled": true,
     "seed": 1,
@@ -77,36 +35,29 @@
     "gustSigma": 0,
     "gustTau": 3
   },
-  "failsafe": {
-    "gpsHoldAfter": 3,
-    "gpsRtlAfter": 30,
-    "linkRtlAfter": 10,
-    "rtlAltitude": 120,
-    "glideSpeed": 20
-  },
   "faults": [],
   "waypoints": [
     {
-      "e": -60,
+      "e": -45,
       "n": 0,
       "alt": 120,
       "speed": 30
     },
     {
       "e": 0,
-      "n": 60,
+      "n": 45,
       "alt": 120,
       "speed": 30
     },
     {
-      "e": 60,
+      "e": 45,
       "n": 0,
       "alt": 120,
       "speed": 30
     },
     {
       "e": 0,
-      "n": -60,
+      "n": -45,
       "alt": 120,
       "speed": 30
     }
@@ -156,7 +107,7 @@
       "enabled": true,
       "minDistance": 120,
       "verticalBuffer": 30,
-      "lookahead": 20,
+      "lookahead": 30,
       "turnDeg": 45
     },
     "reallocateAfter": 2

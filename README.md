@@ -5,7 +5,7 @@
 
 # Lettuce
 
-A **software-in-the-loop (SIL) simulator for a small fixed-wing UAV**, written in modern C++17 with no external dependencies.
+A **software-in-the-loop (SIL) simulator for a small fixed-wing UAV**, written in modern C++17 with no external dependencies. The default aircraft is modeled on the **Anduril Altius-600**: its published weight, span, cruise speed and 3.5-hour endurance, with an energy budget instead of a time limit.
 
 **[▶ Live demo: plan, fly and replay missions in your browser](https://mschlaff.github.io/lettuce/)**
 
@@ -19,18 +19,20 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 
 | Scenario | Result |
 | --- | --- |
-| Crosswind 6.7 m/s, pointing straight at each waypoint | 104 m RMS off the planned route, 222 m worst |
-| Same wind, **vector-field path following with turn anticipation** | **16 m RMS, 88 m worst** |
+| Crosswind 6.7 m/s, pointing straight at each waypoint | 103 m RMS off the planned route, 218 m worst |
+| Same wind, **vector-field path following with turn anticipation** | **15 m RMS, 83 m worst** |
 | **EKF** on noisy GPS, compass, airspeed and baro | position within 2.6 m of the truth |
 | EKF on a circle with unknown biases | learns a 3° compass bias as 2.92°, a 4 m baro bias as 3.9 m, the wind within 0.1 m/s |
-| **GPS lost for good** at 1:00, 7 m/s wind | holds, then flies home on dead reckoning; arrives 73 m off, inside its own ±311 m bound |
+| **GPS lost for good** at 1:00, 7 m/s wind | holds, then flies home on dead reckoning; arrives 76 m off, inside its own ±312 m bound |
 | **Lost link** at 1:20 | returns to launch after the 10 s timeout |
-| **Engine failure** at 1:40 | glides home at best-glide speed and lands 225 m from launch |
+| **Engine failure** at 1:40 | glides home at 24 m/s (lift-to-drag 16:1) and lands 215 m from launch |
+| **Long range**: 200 km survey loop | 2 h 3 min, 41% energy left at landing |
+| **Too far**: a 480 km mission | turns back at 1:24 when it has just enough energy to get home; lands with 20% left |
 | **Monte Carlo**, 300 runs: random wind, gusts, sensor biases, airframe and failures | every clean run completes, every faulted run ends safely; the true position is inside the EKF's 95% bound 98.6% of the time |
 | **Team of 3** sharing 8 targets | all 8 visited by 2:27, no target visited twice, aircraft never closer than 250 m |
 | Team of 3, **engine failure** on UAV-2 at 0:45 | the other two take over its 3 targets; all 8 visited by 3:23 |
-| Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:19 |
-| **Four-way crossing**: 4 aircraft meet in the middle | closest approach 148 m with traffic avoidance, **13 m** without |
+| Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:18 |
+| **Four-way crossing**: 4 aircraft meet in the middle | closest approach 97 m with traffic avoidance (and 45 m apart vertically), **12 m** without |
 
 The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise and every dropped radio message.
 
@@ -38,7 +40,7 @@ The browser and C++ engines produce identical flights for all of these, to 0.000
 
 **[Open the live demo](https://mschlaff.github.io/lettuce/)**. The console has three modes, switched in the top-left:
 
-- **Replay** plays back a recorded flight: a map, live readouts and a timeline you can scrub. The demo page includes nine flights, one for each single-aircraft scenario in the table above plus two team flights (pick them from the flight menu).
+- **Replay** plays back a recorded flight: a map, live readouts and a timeline you can scrub, at 1× up to 500×. Long flights start at a faster speed, so a two-hour flight plays in about a minute. The demo page includes ten flights from the table above: the single-aircraft scenarios, two team flights and the 200 km flight (pick them from the flight menu).
 - **Plan mission** lets you build your own: click waypoints onto the map or type in their positions, set wind, gusts and failures, and press **Run simulation**. Set **Team** to 2–6 aircraft to fly the waypoints as shared targets. The flight runs in your browser in well under a second and opens in Replay.
 - **Monte Carlo** shows a 300-run batch from the C++ harness: which runs passed, how they spread out, and the worst ones. Click any run to replay it exactly, or fly a new batch on your planned mission.
 
@@ -81,7 +83,7 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
 2. **Outcome:**
    - green: the mission was completed
    - amber: the aircraft returned home or glided home after a failure
-   - red: a forced landing away from home, a crash, or the time limit
+   - red: a forced landing away from home, or a crash
 3. **Map key.** What each line on the map means.
 4. **Compare with another run.** Overlays a second flight in purple on the map, the timeline and the run summary, where its numbers show in purple under the main run's.
 5. **Mission plan.** The waypoints, each with the altitude and speed the aircraft should fly toward it. Reached waypoints are struck through, and the current target is amber. **Edit in planner** opens this flight's mission in Plan mode.
@@ -100,7 +102,7 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
 12. **Flight mode and health:**
     - **Mode:** **Mission** (flying the plan), **Hold** (circling in place), **Return to launch** or **Glide** (engine out)
     - **Health chips:** GPS, Link and Engine, each turning red when that system is down
-13. **Telemetry.** The aircraft's actual altitude, airspeed, heading and flight path angle (climb or descent). The amber line under each is what the autopilot is asking for. The bank bar has amber ticks at the bank limit, and the throttle bar shows engine power.
+13. **Telemetry.** The aircraft's actual altitude, airspeed, heading and flight path angle (climb or descent). The amber line under each is what the autopilot is asking for. The bank bar has amber ticks at the bank limit, and the throttle bar shows engine power. **Energy** shows how much is left on board and how long that lasts at cruise; the bar turns amber below 15%.
 14. **Navigation:**
     - **Next waypoint:** or, in a failsafe, what the failsafe is doing
     - **Distance to go:** to that waypoint, or to home in a failsafe
@@ -112,8 +114,8 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
     - **Position error, worst:** how wrong the estimate ever got
     - **Faults:** which failures were injected
     - **Setup and more numbers:** opens the full settings
-16. **Playback.** Play/pause (or the space bar), restart, the clock, and speed (1×, 5×, 20×).
-17. **Timeline channel.** Choose what the chart plots: altitude, airspeed, bank angle or navigation error.
+16. **Playback.** Play/pause (or the space bar), restart, the clock, and speed (1× to 500×). Long flights start at a faster speed so they play in about two minutes; the clock shows hours when a flight runs past one.
+17. **Timeline channel.** Choose what the chart plots: altitude, airspeed, bank angle, navigation error or energy left.
 18. **Timeline.** Drag it, or use the arrow keys (Shift for 10 s steps), to move through the flight.
     - **Lines:** the green line is the chosen value, and the dashed amber line is its target, or the bank limit.
     - **Nav error channel:** the cyan dashed line and shading show the filter's 95% bound, and a healthy filter keeps the green error line under it.
@@ -148,13 +150,15 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
      - The engine-out glide speed
    - **Sensors:** noise and bias for each sensor and the random seed. Turn this off to fly on perfect knowledge of the true state.
    - **Guidance:** path following on or off, and the radius of the holding circle.
-   - **Aircraft:** bank and climb limits, mass, thrust, drag and response times.
+   - **Aircraft:** cruise speed, energy on board, bank and climb limits, and (under **Wing, drag, propulsion and response**) mass, wing size, drag, thrust, efficiency and response times. The defaults are the Altius-600 class described in [The airframe](#the-airframe-altius-600-class).
    - **Autopilot gains:** the PID gains and throttle feed-forward.
-   - **Simulation:** integrator, physics and control rates, acceptance radius and time limit.
+   - **Simulation:** integrator, physics and control rates and acceptance radius. There is no time limit: a flight ends when the mission is done or the energy runs out.
    - **Mission file:** copy, download or import the mission as JSON.
 9. **Plan check:**
    - **Route length** and a **rough flight time**, which ignores wind and turns
+   - **Endurance at cruise:** how long and how far the energy on board lasts at cruise speed. It says **too short!** when the rough flight time is more than 90% of it, and the aircraft will turn for home early.
    - **Minimum turn radius:** at the start speed and bank limit. Waypoints closer together than this force wide turns.
+   - Long flights run in the background, so the console stays responsive; a two-hour flight takes a few seconds.
 10. **Reset everything.** Removes your runs and comparisons and restores the default mission. Click twice to confirm.
 11. **Run simulation.** Flies the mission and switches to Replay. If you flew the same mission before, the previous run is overlaid for comparison.
 12. **Background map.** Dark map, street map or none; hover to read coordinates.
@@ -291,7 +295,11 @@ HOLD    ──GPS back────────▶ MISSION (direct to the current
 MISSION/HOLD ──GPS lost > 30 s, or link lost > 10 s──▶ RTL (latched)
 any     ──engine failure──▶ GLIDE (best-glide speed toward home, then orbit it)
 GLIDE   ──engine restarts─▶ RTL
+MISSION/HOLD ──energy left < 1.3 × time home + 5 min──▶ RTL (latched)
+any     ──out of energy───▶ GLIDE
 ```
+
+The energy check runs all the time: if the energy left would only just get the aircraft home into the estimated wind, with a 30% margin and a 5-minute reserve, it turns for home. If the energy runs out anyway, the motor stops and it glides, as with an engine failure.
 
 RTL counts as home once the aircraft is within the acceptance radius or past home along the return line, so a return that starts close to home can't overshoot and fly away.
 
@@ -306,7 +314,8 @@ RTL counts as home once the aircraft is within the acceptance radius or past hom
 - glided home
 - forced landing
 - terrain contact
-- time limit
+
+There is no mission time limit. A flight ends when the mission is done, the aircraft is home, or it lands without power. (The simulator stops at 24 hours of flight time, far past the endurance, only as a guard against a bug looping forever.)
 
 Every transition goes into an event log with its exact time.
 
@@ -320,16 +329,42 @@ Every transition goes into an event log with its exact time.
 ### Model
 
 ```
-V'     = (throttle·Tmax − Cd·V²) / m − g·sin(γ)        (thrust is 0 with the engine out)
+V'     = (throttle·Tmax − D) / m − g·sin(γ)            (thrust is 0 with the engine out or no energy)
+D      = ½ρV²S · (CD0 + CL² / (π·e·AR)),   CL = m·g·cos(γ) / (cos(φ) · ½ρV²S)
+E'     = −(throttle·Tmax·V / η + P_avionics)            (energy on board)
 ψ'     = g·tan(φ) / V                                 (coordinated turn)
 φ'     = (φ_cmd − φ) / τφ
 γ'     = (γ_cmd − γ) / τγ
 pos'   = V·[cos γ sin ψ,  cos γ cos ψ,  sin γ] + wind + gusts      (ENU)
 ```
 
+- **Drag** is parasitic plus induced. Induced drag depends on the lift needed, so a banked turn (more lift) costs more drag, and slow flight (high CL) does too.
 - **Integrators:** RK4 (default) or Euler.
 - **Frames:** world is local ENU, heading is a compass heading, and the body frame is FLU.
 - **Attitude:** available as a quaternion.
+
+### The airframe: Altius-600 class
+
+The default aircraft is modeled on the Anduril Altius-600 in its ISR configuration. Only some of its figures are public, so the model separates what's published from what's estimated:
+
+| | Value | Source |
+| --- | --- | --- |
+| Endurance | ~3.5 h | Anduril (ISR configuration) |
+| Range | ~375 km | Anduril |
+| Body diameter | 6 in (15 cm) | Anduril |
+| Cruise speed | 30 m/s (108 km/h) | Derived: 375 km ÷ 3.5 h |
+| Gross weight | 12.25 kg (27 lb) | Area-I figures, widely reported |
+| Wingspan, length | 2.54 m, 1 m | Area-I figures, widely reported |
+| Wing area | 0.33 m² (aspect ratio ~19.5) | Estimate for a slender folding wing |
+| CD0, span efficiency | 0.040, 0.75 | Estimates for a small tube-launched airframe |
+| Lift-to-drag | 13:1 at cruise, ~17:1 best | Follows from the above |
+| Stall speed | ~21 m/s (CLmax ~1.4) | Estimate |
+| Max thrust | 28 N (~4.5 m/s climb at cruise) | Estimate |
+| Energy on board | 1770 Wh, at 55% propulsion efficiency, 15 W avionics | Sized so level cruise at 30 m/s lasts 3.5 h |
+
+Anduril doesn't publish top speed, climb rate, ceiling, aerodynamic data or the propulsion type, so those are estimates; treat the model as "Altius-600 class", not a replica. Some third-party spec sheets list a 60 km/h cruise, but that can't match Anduril's own range and endurance (60 km/h for 3.5 h is 210 km, not 375), so the model uses the published range and endurance. The energy budget is generic (battery or fuel): mass stays constant as it's used.
+
+Everything can be changed per mission in the `aircraft` section of a mission file, or in **Plan mission → Aircraft**.
 
 ## Monte Carlo testing
 
@@ -360,15 +395,17 @@ The autopilot always flies with the **nominal** aircraft numbers in its feed-for
 | --- | --- | --- |
 | Clean runs complete the mission | ≥ 99% | 100% |
 | Runs with a failure end safely: anything but a crash or running out of time | ≥ 99% | 100% |
-| Off route, RMS, 95th percentile of clean runs | ≤ 30 m | 17.5 m |
+| Off route, RMS, 95th percentile of clean runs | ≤ 30 m | 16.6 m |
 | Worst position error, 95th percentile of clean runs | ≤ 8 m | 2.9 m |
 | Time the true position is inside the EKF's 95% bound | 85% to 99.5% | 98.6% |
 
 The last gate has an upper limit as well as a lower one: a filter that's inside its bound 100% of the time is claiming more uncertainty than it has, which makes its failsafe decisions needlessly cautious.
 
-Of the 300 demo runs, 237 completed the mission, 29 returned to launch, 28 glided home after an engine failure and 6 made a controlled forced landing short of home. That's the expected result when the engine stops beyond gliding range, so it counts as safe.
+Of the 300 demo runs, 237 completed the mission, 29 returned to launch and 34 glided home after an engine failure. A controlled forced landing short of home (an engine failure beyond gliding range) also counts as safe; with the Altius-class glide ratio, none of the demo runs needed one.
 
 ### What it found
+
+(Measured with the earlier, simpler airframe model; the finding and the fix carry over.)
 
 The first batch failed the coverage gate. The filter had only one wind state, tuned to stay steady for dead reckoning, so it couldn't follow gusts. It was inside its 95% bound only 91% of the time, one run only 29% of the time, and dead reckoning after GPS loss drifted up to 715 m. Letting the wind state move faster fixed long GPS outages but broke short ones, because the filter then forgot the wind as soon as GPS dropped.
 
@@ -404,12 +441,12 @@ Each aircraft broadcasts its estimated position and velocity, what it is doing, 
 
 ### Traffic avoidance
 
-Each aircraft predicts where its teammates will be from their last message and finds the closest point of approach over the next 20 s. If that would be inside 120 m horizontally, at a similar altitude, one of them gives way:
+Each aircraft predicts where its teammates will be from their last message and finds the closest point of approach over the next 30 s. If that would be inside 120 m horizontally, at a similar altitude, one of them gives way:
 
 - **Who gives way:** the higher-numbered aircraft, or both when they're head-on or less than 5 s apart. A gliding aircraft never has to.
 - **How:** it turns 45° off its course to whichever side opens the miss distance more, and climbs or descends 45 m away from the other aircraft, until the conflict has passed.
 
-The auction already keeps most routes apart, so traffic avoidance is the last line of defense. In the four-way crossing, where four aircraft have to meet in the middle, it turns a 13 m near miss into a 148 m pass. In 80 random crowded missions in the test suite (3–6 aircraft in a 2.4 km square, up to 60% radio loss, random failures), it raises the closest approach from 18 m to 37 m. The remaining close calls are aircraft turning hard at a target, which a straight-line prediction can't see coming.
+The auction already keeps most routes apart, so traffic avoidance is the last line of defense. In the four-way crossing, where four aircraft have to meet in the middle, it turns a 12 m near miss into a pass 97 m apart, with 45 m of vertical separation. In 80 random crowded missions in the test suite (3–6 aircraft in a 2.4 km square, up to 60% radio loss, random failures), it raises the closest approach from 19 m to 35 m and cuts separation losses from 16 to 11. The remaining close calls are aircraft turning hard at a target, which a straight-line prediction can't see coming.
 
 Running a team from the command line:
 
@@ -427,7 +464,7 @@ Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
 ```bash
 cmake -S . -B build
 cmake --build build -j
-./build/lettuce_tests               # 52 tests
+./build/lettuce_tests               # 56 tests
 ./build/lettuce_mc --runs 300       # Monte Carlo batch with pass/fail gates
 ./build/lettuce --csv run.csv       # fly the demo mission and log telemetry
 python3 tools/plot_run.py run.csv   # plot it, with the EKF estimate (needs matplotlib)
@@ -445,6 +482,8 @@ Quick experiments from the command line:
 ./build/lettuce --mission m.json --replay r.json
 ./build/lettuce --dump-mission                  # print the mission as a starting point
 ./build/lettuce --team 3 --drop 0.3             # fly a team of three, 30% radio loss
+./build/lettuce --energy 20                     # only 20 Wh on board: watch it turn for home
+./build/lettuce --mission examples/long-range.json   # a two-hour, 200 km flight
 ```
 
 Every run prints its outcome, how far off the route it flew (RMS and worst) and the worst navigation error.
@@ -467,6 +506,7 @@ Mission files use the `lettuce/mission@1` JSON format. Every section is optional
   "origin": {"lat": 34.921944, "lon": -117.8275, "name": "Rogers Dry Lake"},
   "wind": {"speed": 7, "fromDeg": 250},
   "environment": {"gustSigma": 1.5, "gustTau": 3},
+  "aircraft": {"massKg": 12.25, "wingSpanM": 2.54, "cd0": 0.04, "energyWh": 1770, "cruiseSpeed": 30},
   "sensors": {"enabled": true, "seed": 1, "gpsHz": 5, "headingBiasDeg": 3},
   "guidance": {"pathFollowing": true, "loiterRadius": 200},
   "failsafe": {"gpsHoldAfter": 3, "gpsRtlAfter": 30, "linkRtlAfter": 10},
@@ -490,7 +530,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 
 ### Testing
 
-- **52 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
+- **56 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
   - guidance geometry
   - path following against direct-to-waypoint
   - EKF accuracy and bias learning
@@ -500,8 +540,9 @@ Wind is given as a speed and the compass direction it blows from, like a weather
   - mission file round trips
   - the random generator against JavaScript reference values
   - Monte Carlo reproducibility, independence from thread count, and gates that catch a regression
+  - the airframe against the published Altius-600 figures, running out of energy, turning home on low energy, and a flight with no time limit
   - the target auction, teams completing with an aircraft lost and with 70% radio loss, idle aircraft standing by, and traffic avoidance in the four-way crossing and in 80 random crowded missions
-- **`tools/parity_suite.sh`** flies 15 single-aircraft and 6 team scenarios in both engines and fails if the true or estimated position, the event log, the outcome, or (for teams) any aircraft's targets, radio traffic or separation differ.
+- **`tools/parity_suite.sh`** flies 18 single-aircraft scenarios (including low energy and a 200 km flight) and 6 team scenarios in both engines and fails if the true or estimated position, the event log, the outcome, or (for teams) any aircraft's targets, radio traffic or separation differ.
 - **`tools/mc_parity.js`** re-flies a C++ Monte Carlo report in JavaScript and checks every run's results match.
 - **CI** runs all of these on every push, plus a 500-run Monte Carlo batch whose gates must pass (60 runs in the sanitizer build).
 
@@ -536,7 +577,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 | `web/engine.js` | JavaScript port of all of the above |
 | `web/viewer.html` | Browser console: planner, replay and Monte Carlo (vanilla JS + canvas), OpenStreetMap basemap and place search |
 | `include/lettuce/team.hpp`, `src/team.cpp` | Team layer: radio with packet loss, target auction and re-allocation, traffic avoidance |
-| `examples/` | Team missions: the four-way crossing and a crowded random mission |
+| `examples/` | Example missions: the 200 km long-range loop, the four-way crossing and a crowded random team mission |
 | `tools/parity.js`, `tools/parity_suite.sh`, `tools/mc_parity.js`, `tools/team_parity.js` | C++ vs JavaScript parity checks |
 | `tools/build_viewer.py`, `tools/plot_run.py` | Bundle replays into a page; plot a CSV log |
 

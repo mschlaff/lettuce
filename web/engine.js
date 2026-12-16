@@ -65,9 +65,11 @@
     origin: { lat: 34.921944, lon: -117.8275, name: "Rogers Dry Lake, California" },
     start: { e: 0, n: 0, alt: 100, headingDeg: 0, speed: 30 },
     wind: { speed: 0, fromDeg: 0 },
+    // Altius-600 class (see AircraftParams in aircraft.hpp).
     aircraft: {
-      massKg: 12, maxThrustN: 60, dragCoeff: 0.03, tauBank: 0.5, tauGamma: 1,
-      maxBankDeg: 35, maxGammaDeg: 15, minAirspeed: 15,
+      massKg: 12.25, wingSpanM: 2.54, wingAreaM2: 0.33, cd0: 0.04, oswald: 0.75, maxThrustN: 28,
+      tauBank: 0.5, tauGamma: 1, maxBankDeg: 35, maxGammaDeg: 8, minAirspeed: 21, cruiseSpeed: 30,
+      energyWh: 1770, propEfficiency: 0.55, avionicsW: 15,
     },
     autopilot: {
       heading: { kp: 1.2, ki: 0, kd: 0 },
@@ -75,7 +77,7 @@
       airspeed: { kp: 0.08, ki: 0.04, kd: 0 },
       throttleFeedForward: true,
     },
-    sim: { integrator: "RK4", physicsHz: 100, controlDivider: 2, maxTime: 600, acceptanceRadius: 60 },
+    sim: { integrator: "RK4", physicsHz: 100, controlDivider: 2, acceptanceRadius: 60 },
     guidance: { pathFollowing: true, pathGain: 0.015, approachDeg: 60, loiterRadius: 200 },
     sensors: {
       enabled: true, seed: 1, gpsHz: 5, gpsPosSigma: 1.5, gpsAltSigma: 3, gpsVelSigma: 0.15,
@@ -83,7 +85,7 @@
       attitudeSigmaDeg: 0.3,
     },
     environment: { gustSigma: 0, gustTau: 3 },
-    failsafe: { gpsHoldAfter: 3, gpsRtlAfter: 30, linkRtlAfter: 10, rtlAltitude: 120, glideSpeed: 20 },
+    failsafe: { gpsHoldAfter: 3, gpsRtlAfter: 30, linkRtlAfter: 10, rtlAltitude: 120, glideSpeed: 24, energyReserveS: 300, energyMargin: 1.3 },
     faults: [],
     waypoints: [
       { e: 0, n: 1500, alt: 120, speed: 30 },
@@ -163,13 +165,20 @@
     const ac = sec(input, "aircraft");
     m.aircraft = {
       massKg: num(ac, "massKg", d.aircraft.massKg),
+      wingSpanM: num(ac, "wingSpanM", d.aircraft.wingSpanM),
+      wingAreaM2: num(ac, "wingAreaM2", d.aircraft.wingAreaM2),
+      cd0: num(ac, "cd0", d.aircraft.cd0),
+      oswald: num(ac, "oswald", d.aircraft.oswald),
       maxThrustN: num(ac, "maxThrustN", d.aircraft.maxThrustN),
-      dragCoeff: num(ac, "dragCoeff", d.aircraft.dragCoeff),
       tauBank: num(ac, "tauBank", d.aircraft.tauBank),
       tauGamma: num(ac, "tauGamma", d.aircraft.tauGamma),
       maxBankDeg: num(ac, "maxBankDeg", d.aircraft.maxBankDeg),
       maxGammaDeg: num(ac, "maxGammaDeg", d.aircraft.maxGammaDeg),
       minAirspeed: num(ac, "minAirspeed", d.aircraft.minAirspeed),
+      cruiseSpeed: num(ac, "cruiseSpeed", d.aircraft.cruiseSpeed),
+      energyWh: num(ac, "energyWh", d.aircraft.energyWh),
+      propEfficiency: num(ac, "propEfficiency", d.aircraft.propEfficiency),
+      avionicsW: num(ac, "avionicsW", d.aircraft.avionicsW),
     };
 
     const ap = sec(input, "autopilot");
@@ -184,10 +193,10 @@
       const am = sec(ap, "assumedModel");
       m.autopilot.assumedModel = {
         massKg: num(am, "massKg", m.aircraft.massKg), maxThrustN: num(am, "maxThrustN", m.aircraft.maxThrustN),
-        dragCoeff: num(am, "dragCoeff", m.aircraft.dragCoeff),
+        cd0: num(am, "cd0", m.aircraft.cd0),
       };
       const a = m.autopilot.assumedModel;
-      req(a.massKg > 0 && a.maxThrustN > 0 && a.dragCoeff > 0, "assumedModel values must be positive");
+      req(a.massKg > 0 && a.maxThrustN > 0 && a.cd0 > 0, "assumedModel values must be positive");
     }
 
     const sim = sec(input, "sim");
@@ -197,7 +206,6 @@
       integrator,
       physicsHz: num(sim, "physicsHz", 100),
       controlDivider: Math.trunc(num(sim, "controlDivider", 2)),
-      maxTime: num(sim, "maxTime", 600),
       acceptanceRadius: num(sim, "acceptanceRadius", 60),
     };
 
@@ -239,6 +247,8 @@
       linkRtlAfter: num(fs, "linkRtlAfter", df.linkRtlAfter),
       rtlAltitude: num(fs, "rtlAltitude", df.rtlAltitude),
       glideSpeed: num(fs, "glideSpeed", df.glideSpeed),
+      energyReserveS: num(fs, "energyReserveS", df.energyReserveS),
+      energyMargin: num(fs, "energyMargin", df.energyMargin),
     };
 
     m.faults = [];
@@ -280,7 +290,7 @@
       const cm = sec(tv, "comms"), sp = sec(tv, "separation");
       t.comms = { rateHz: num(cm, "rateHz", 2.0), range: num(cm, "range", 5000.0), dropRate: num(cm, "dropRate", 0.1), lostAfter: num(cm, "lostAfter", 5.0) };
       t.separation = { enabled: bool(sp, "enabled", true), minDistance: num(sp, "minDistance", 120.0), verticalBuffer: num(sp, "verticalBuffer", 30.0),
-        lookahead: num(sp, "lookahead", 20.0), turnDeg: num(sp, "turnDeg", 45.0) };
+        lookahead: num(sp, "lookahead", 30.0), turnDeg: num(sp, "turnDeg", 45.0) };
       req(t.vehicles.length <= 8, "a team can have at most 8 vehicles");
       req(t.comms.rateHz >= 0.2 && t.comms.rateHz <= 10, "comms rateHz must be 0.2-10");
       req(t.comms.range > 0, "comms range must be positive");
@@ -301,8 +311,13 @@
     req(m.waypoints.length > 0, "mission needs at least one waypoint");
     req(m.sim.physicsHz >= 10 && m.sim.physicsHz <= 1000, "physicsHz must be between 10 and 1000");
     req(m.sim.controlDivider >= 1 && m.sim.controlDivider <= 50, "controlDivider must be 1-50");
-    req(m.sim.maxTime > 0 && m.sim.maxTime <= 7200, "maxTime must be 0-7200 s");
-    req(p.massKg > 0 && p.maxThrustN > 0 && p.dragCoeff > 0, "mass, thrust and drag must be positive");
+    req(p.massKg > 0 && p.maxThrustN > 0 && p.cd0 > 0, "mass, thrust and cd0 must be positive");
+    req(p.wingSpanM > 0 && p.wingAreaM2 > 0, "wing span and area must be positive");
+    req(p.oswald > 0 && p.oswald <= 1, "oswald must be 0-1");
+    req(p.energyWh > 0, "energyWh must be positive");
+    req(p.propEfficiency > 0 && p.propEfficiency <= 1, "propEfficiency must be 0-1");
+    req(p.avionicsW >= 0, "avionicsW can't be negative");
+    req(p.cruiseSpeed >= p.minAirspeed, "cruiseSpeed is below minAirspeed");
     req(p.tauBank > 0 && p.tauGamma > 0, "time constants must be positive");
     req(p.maxBankDeg > 0 && p.maxBankDeg < 80, "maxBankDeg must be 0-80");
     req(p.maxGammaDeg > 0 && p.maxGammaDeg < 45, "maxGammaDeg must be 0-45");
@@ -322,6 +337,8 @@
     req(f.gpsRtlAfter > f.gpsHoldAfter, "gpsRtlAfter must be longer than gpsHoldAfter");
     req(f.rtlAltitude >= 20 && f.rtlAltitude <= 3000, "rtlAltitude must be 20-3000 m");
     req(f.glideSpeed >= p.minAirspeed, "glideSpeed is below minAirspeed");
+    req(f.energyReserveS >= 0, "energyReserveS can't be negative");
+    req(f.energyMargin >= 1, "energyMargin must be at least 1");
     return m;
   }
 
@@ -353,6 +370,19 @@
 
   // ---------------------------------------------------------------- model
 
+  const AIR_DENSITY = 1.225;
+  // Mirrors dragForce / powerDraw / levelPower in aircraft.cpp.
+  function dragForce(P, airspeed, bank, gamma) {
+    const v = Math.max(airspeed, P.minAirspeed);
+    const qS = 0.5 * AIR_DENSITY * v * v * P.wingAreaM2;
+    const lift = (P.massKg * GRAVITY * Math.cos(gamma)) / Math.max(Math.cos(bank), 0.2);
+    const cl = lift / qS;
+    const ar = (P.wingSpanM * P.wingSpanM) / P.wingAreaM2;
+    return qS * (P.cd0 + (cl * cl) / (PI * P.oswald * ar));
+  }
+  const powerDraw = (P, thrustN, airspeed) => (thrustN * Math.max(airspeed, P.minAirspeed)) / P.propEfficiency + P.avionicsW;
+  const levelPower = (P, airspeed) => powerDraw(P, dragForce(P, airspeed, 0.0, 0.0), airspeed);
+
   // State: { x, y, z, airspeed, heading, bank, gamma } (radians). wind: [e, n, u].
   function derivative(P, wind, engineFailed, s, u) {
     const v = Math.max(s.airspeed, P.minAirspeed);
@@ -360,7 +390,7 @@
     const bankCmd = clamp(u.bankCmd, -P.maxBankRad, P.maxBankRad);
     const gammaCmd = clamp(u.gammaCmd, -P.maxGammaRad, P.maxGammaRad);
     const thrust = engineFailed ? 0.0 : throttle * P.maxThrustN;
-    const drag = P.dragCoeff * v * v;
+    const drag = dragForce(P, v, s.bank, s.gamma);
     const horiz = v * Math.cos(s.gamma);
     return {
       vx: horiz * Math.sin(s.heading) + wind[0],
@@ -696,12 +726,17 @@
       const p = nav, g = this.g, f = this.f, wps = this.wps;
 
       if (!h.engineOk && this.mode !== MODE.Glide) {
-        this.setMode(MODE.Glide, t, "failsafe", "Engine failure: gliding toward home", events);
+        this.setMode(MODE.Glide, t, "failsafe", h.outOfEnergy ? "Out of energy: gliding toward home" : "Engine failure: gliding toward home", events);
       } else if (h.engineOk && this.mode === MODE.Glide) {
         this.rtlStart = { x: p.x, y: p.y, z: p.z };
         this.setMode(MODE.ReturnToLaunch, t, "recovered", "Engine restored: returning to launch", events);
       } else if (this.mode === MODE.Mission || this.mode === MODE.Hold) {
-        if (h.linkAge >= f.linkRtlAfter) {
+        const toHome = Math.hypot(this.home.x - p.x, this.home.y - p.y);
+        const groundSpeed = Math.max(10.0, nav.airspeed - Math.hypot(nav.windE, nav.windN));
+        if (h.energyLeftS < f.energyMargin * toHome / groundSpeed + f.energyReserveS) {
+          this.rtlStart = { x: p.x, y: p.y, z: p.z };
+          this.setMode(MODE.ReturnToLaunch, t, "failsafe", "Low energy: returning to launch", events);
+        } else if (h.linkAge >= f.linkRtlAfter) {
           this.rtlStart = { x: p.x, y: p.y, z: p.z };
           this.setMode(MODE.ReturnToLaunch, t, "failsafe", "Lost link: returning to launch", events);
         } else if (h.gpsAge >= f.gpsRtlAfter) {
@@ -800,7 +835,10 @@
   // `hooks.after` are the team hooks (see simulateTeam).
   function makeFlight(m, opts = {}) {
     const P = {
-      massKg: m.aircraft.massKg, maxThrustN: m.aircraft.maxThrustN, dragCoeff: m.aircraft.dragCoeff,
+      massKg: m.aircraft.massKg, maxThrustN: m.aircraft.maxThrustN, cd0: m.aircraft.cd0,
+      wingSpanM: m.aircraft.wingSpanM, wingAreaM2: m.aircraft.wingAreaM2, oswald: m.aircraft.oswald,
+      cruiseSpeed: m.aircraft.cruiseSpeed, energyWh: m.aircraft.energyWh,
+      propEfficiency: m.aircraft.propEfficiency, avionicsW: m.aircraft.avionicsW,
       tauBank: m.aircraft.tauBank, tauGamma: m.aircraft.tauGamma,
       maxBankRad: deg2rad(m.aircraft.maxBankDeg), maxGammaRad: deg2rad(m.aircraft.maxGammaDeg),
       minAirspeed: m.aircraft.minAirspeed,
@@ -820,11 +858,11 @@
     const A = m.autopilot.assumedModel ? Object.assign({}, P, m.autopilot.assumedModel) : P;
     const trimThrottle = (airspeed, gamma) => {
       const v = Math.max(airspeed, A.minAirspeed);
-      return clamp((A.dragCoeff * v * v + A.massKg * GRAVITY * Math.sin(gamma)) / A.maxThrustN, 0.0, 1.0);
+      return clamp((dragForce(A, v, 0.0, gamma) + A.massKg * GRAVITY * Math.sin(gamma)) / A.maxThrustN, 0.0, 1.0);
     };
     const glideAngle = (airspeed) => {
       const v = Math.max(airspeed, A.minAirspeed);
-      return Math.asin(clamp(-A.dragCoeff * v * v / (A.massKg * GRAVITY), -1.0, 1.0));
+      return Math.asin(clamp(-dragForce(A, v, 0.0, 0.0) / (A.massKg * GRAVITY), -1.0, 1.0));
     };
     function autopilot(nav, t, dt) {
       const u = {};
@@ -857,7 +895,9 @@
     const dt = 1.0 / m.sim.physicsHz;
     const div = m.sim.controlDivider;
     const controlDt = dt * div;
-    const maxSteps = Math.ceil(m.sim.maxTime / dt);
+    // No mission time limit: flights end when done or out of energy. This is
+    // only a guard against a bug looping forever (mirrors SimConfig::maxTime).
+    const maxSteps = Math.ceil(86400.0 / dt);
     const rk4 = m.sim.integrator === "RK4";
     const sc = m.sensors;
     const env = m.environment;
@@ -865,7 +905,7 @@
     const result = {
       complete: false, outcome: "running", outcomeText: "", time: 0.0, waypointsReached: 0,
       minAltitude: s.z, maxBankDeg: 0.0, maxEstError: 0.0, maxCrossTrack: 0.0, rmsCrossTrack: 0.0,
-      navChecks: 0, navInside: 0,
+      navChecks: 0, navInside: 0, energyLeft: 1.0,
     };
     const events = [{ t: 0.0, kind: "start", text: "Mission started" }];
 
@@ -885,7 +925,11 @@
     };
 
     let gpsLost = false, linkLost = false, engineFailed = false;
-    const health = { gpsAge: 0.0, linkAge: 0.0, engineOk: true };
+    const health = { gpsAge: 0.0, linkAge: 0.0, engineOk: true, outOfEnergy: false, energyLeftS: 1e18 };
+    const capacityJ = P.energyWh * 3600.0;
+    let energyJ = capacityJ, outOfEnergy = false;
+    let motorOff = false;   // what the aircraft model sees; updated at control steps (ac_.engineFailed)
+    const cruisePowerW = levelPower(P, P.cruiseSpeed);
     let wind = baseWind;
     let u = { throttle: 0.5, bankCmd: 0.0, gammaCmd: 0.0 };
     let f = null;
@@ -914,7 +958,10 @@
         gpsLost = gpsNow; linkLost = linkNow; engineFailed = engineNow;
         health.gpsAge = gpsLost ? health.gpsAge + controlDt : 0.0;
         health.linkAge = linkLost ? health.linkAge + controlDt : 0.0;
-        health.engineOk = !engineFailed;
+        health.engineOk = !engineFailed && !outOfEnergy;
+        motorOff = engineFailed || outOfEnergy;
+        health.outOfEnergy = outOfEnergy;
+        health.energyLeftS = energyJ / cruisePowerW;
 
         if (env.gustSigma > 0.0) {
           const ge = gustRng.gaussian();
@@ -933,7 +980,7 @@
         if (flight.hooks.after) flight.hooks.after(t, est, nav, targets, f, events);
         Object.assign(f, {
           time: t, state: s, nav: est, wind, targets, wp: nav.index, mode: nav.mode,
-          gpsOk: !gpsLost, linkOk: !linkLost, engineOk: !engineFailed, inputs: u,
+          gpsOk: !gpsLost, linkOk: !linkLost, engineOk: !engineFailed && !outOfEnergy, inputs: u, energy: energyJ / capacityJ,
         });
 
         if (nav.outcome !== "running") {
@@ -963,8 +1010,17 @@
         observe(f);
       }
 
-      s = step(P, wind, engineFailed, s, u, dt, rk4);
+      s = step(P, wind, motorOff, s, u, dt, rk4);
       ++i;
+      if (!outOfEnergy) {
+        const thrust = motorOff ? 0.0 : clamp(u.throttle, 0.0, 1.0) * P.maxThrustN;
+        energyJ -= powerDraw(P, thrust, s.airspeed) * dt;
+        if (energyJ <= 0.0) {
+          energyJ = 0.0;
+          outOfEnergy = true;
+          events.push({ t: t + dt, kind: "fault", text: "Out of energy" });
+        }
+      }
       result.minAltitude = Math.min(result.minAltitude, s.z);
       result.maxBankDeg = Math.max(result.maxBankDeg, Math.abs(rad2deg(s.bank)));
       result.time = t + dt;
@@ -974,7 +1030,7 @@
         result.minAltitude = 0.0;
         const fromHome = Math.hypot(s.x - home.x, s.y - home.y);
         const dist = `${Math.round(fromHome)} m from launch`;
-        if (engineFailed) {
+        if (engineFailed || outOfEnergy) {
           result.outcome = "forcedLanding";
           events.push({ t: result.time, kind: "end", text: fromHome <= 1.5 * guidanceCfg.loiterRadius ? `Glided home: landed ${dist}` : `Forced landing ${dist}` });
         } else {
@@ -993,11 +1049,12 @@
       flight.finished = true;
       if (result.outcome === "running") {
         result.outcome = "timeLimit";
-        events.push({ t: result.time, kind: "end", text: "Time limit reached" });
+        events.push({ t: result.time, kind: "end", text: "Stopped at the 24-hour simulation cap" });
       }
       result.complete = result.outcome === "complete";
       result.outcomeText = events[events.length - 1].text;
       result.waypointsReached = nav.index;
+      result.energyLeft = energyJ / capacityJ;
       result.rmsCrossTrack = xteCount > 0 ? Math.sqrt(xteSumSq / xteCount) : 0.0;
       return result;
     };
@@ -1006,8 +1063,17 @@
 
   const r2 = (x) => Math.round(x * 100) / 100;
   const r3 = (x) => Math.round(x * 1000) / 1000;
+  const r4 = (x) => Math.round(x * 10000) / 10000;
+  // Long flights are thinned to at most this many frames per aircraft (every
+  // k-th frame, plus the last), as in replay.cpp.
+  const MAX_REPLAY_FRAMES = 10000;
+  function thin(frames) {
+    const stride = Math.ceil(frames.length / MAX_REPLAY_FRAMES);
+    if (stride <= 1) return frames;
+    return frames.filter((f, i) => i % stride === 0 || i === frames.length - 1);
+  }
   const REPLAY_FIELDS = ["t", "e", "n", "alt", "speed", "heading", "bank", "gamma", "throttle", "tgtHeading", "tgtAlt", "tgtSpeed", "wp",
-    "estE", "estN", "estAlt", "sigE", "sigN", "corr", "windE", "windN", "trueWindE", "trueWindN", "mode", "gps", "link", "engine"];
+    "estE", "estN", "estAlt", "sigE", "sigN", "corr", "windE", "windN", "trueWindE", "trueWindN", "mode", "gps", "link", "engine", "energy"];
 
   // Recorder (mirrors ReplayRecorder): frames downsampled to `rateHz`.
   function makeRecorder(rateHz, team) {
@@ -1023,7 +1089,7 @@
             r2(rad2deg(st.bank)), r2(rad2deg(st.gamma)), r3(f.inputs.throttle),
             r2(rad2deg(tg.heading)), r2(tg.altitude), r2(tg.airspeed), f.wp,
             r2(nv.x), r2(nv.y), r2(nv.z), r2(nv.sigE), r2(nv.sigN), r3(nv.corrEN), r2(nv.windE), r2(nv.windN),
-            r2(f.wind[0]), r2(f.wind[1]), f.mode, f.gpsOk ? 1 : 0, f.linkOk ? 1 : 0, f.engineOk ? 1 : 0];
+            r2(f.wind[0]), r2(f.wind[1]), f.mode, f.gpsOk ? 1 : 0, f.linkOk ? 1 : 0, f.engineOk ? 1 : 0, r4(f.energy)];
           if (team) row.push(f.target, f.avoid ? 1 : 0, f.heard);
           frames.push(row);
           nextSample += period;
@@ -1043,6 +1109,7 @@
     minAltitude: r2(result.minAltitude), maxBankDeg: r2(result.maxBankDeg),
     maxEstError: r2(result.maxEstError), maxCrossTrack: r2(result.maxCrossTrack), rmsCrossTrack: r2(result.rmsCrossTrack),
     navCoverage: result.navChecks ? Math.round((result.navInside / result.navChecks) * 10000) / 10000 : 1,
+    energyLeft: r4(result.energyLeft),
   });
   const replayEvents = (events) => events.map((e) => ({ t: r2(e.t), kind: e.kind, text: e.text }));
 
@@ -1067,7 +1134,7 @@
       waypoints: m.waypoints.map((w) => ({ e: w.e, n: w.n, alt: w.alt, speed: w.speed })),
       events: replayEvents(flight.events),
       fields: REPLAY_FIELDS.slice(),
-      frames: rec.frames,
+      frames: thin(rec.frames),
     };
   }
 
@@ -1430,7 +1497,7 @@
       waypoints: m.waypoints.map((w) => ({ e: w.e, n: w.n, alt: w.alt, speed: w.speed })),
       targets: res.visitedAt.map((v, i) => ({ visitedAt: r2(v), by: res.visitedBy[i] })),
       fields: REPLAY_FIELDS.concat(["target", "avoid", "heard"]),
-      vehicles: agents.map((a, i) => ({ name: a.name, result: replayResult(results[i]), events: replayEvents(a.flight.events), frames: a.rec.frames })),
+      vehicles: agents.map((a, i) => ({ name: a.name, result: replayResult(results[i]), events: replayEvents(a.flight.events), frames: thin(a.rec.frames) })),
     };
   }
 
@@ -1445,7 +1512,7 @@
     m.team = {
       vehicles: [...Array(nVehicles).keys()].map((i) => ({ name: `UAV-${i + 1}`, e: 250 * i, n: 0, alt: 100, headingDeg: 0, speed: 30 })),
       comms: { rateHz: 2, range: 5000, dropRate: 0.1, lostAfter: 5 },
-      separation: { enabled: true, minDistance: 120, verticalBuffer: 30, lookahead: 20, turnDeg: 45 },
+      separation: { enabled: true, minDistance: 120, verticalBuffer: 30, lookahead: 30, turnDeg: 45 },
       reallocateAfter: 2,
     };
     return normalizeMission(m);
@@ -1499,9 +1566,9 @@
     m.sensors.seed = info.sensorSeed;
     m.sensors.headingBiasDeg = info.headingBiasDeg;
     m.sensors.baroBias = info.baroBias;
-    m.autopilot.assumedModel = { massKg: base.aircraft.massKg, maxThrustN: base.aircraft.maxThrustN, dragCoeff: base.aircraft.dragCoeff };
+    m.autopilot.assumedModel = { massKg: base.aircraft.massKg, maxThrustN: base.aircraft.maxThrustN, cd0: base.aircraft.cd0 };
     m.aircraft.massKg = roundTo(base.aircraft.massKg * info.massFactor, 1000.0);
-    m.aircraft.dragCoeff = roundTo(base.aircraft.dragCoeff * info.dragFactor, 100000.0);
+    m.aircraft.cd0 = roundTo(base.aircraft.cd0 * info.dragFactor, 100000.0);
     m.aircraft.maxThrustN = roundTo(base.aircraft.maxThrustN * info.thrustFactor, 1000.0);
     if (info.fault) m.faults.push(info.fault);
     return { mission: m, info };
@@ -1563,7 +1630,7 @@
     return { summary: s, gates, passed: gates.every((x) => x.pass) };
   }
 
-  const api = { simulate, simulateTeam: (m, o) => simulateTeam(normalizeMission(m), o), teamDemo, auctionTasks, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
+  const api = { simulate, dragForce, levelPower, simulateTeam: (m, o) => simulateTeam(normalizeMission(m), o), teamDemo, auctionTasks, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Lettuce = api;
 })(typeof window !== "undefined" ? window : globalThis);

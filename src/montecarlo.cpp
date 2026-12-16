@@ -106,9 +106,9 @@ MissionSpec disperse(const MissionSpec& base, const Dispersions& d, std::uint32_
     m.hasAssumedModel = true;
     m.assumedMassKg = base.aircraft.massKg;
     m.assumedMaxThrustN = base.aircraft.maxThrustN;
-    m.assumedDragCoeff = base.aircraft.dragCoeff;
+    m.assumedCd0 = base.aircraft.cd0;
     m.aircraft.massKg = roundTo(base.aircraft.massKg * info.massFactor, 1000.0);
-    m.aircraft.dragCoeff = roundTo(base.aircraft.dragCoeff * info.dragFactor, 100000.0);
+    m.aircraft.cd0 = roundTo(base.aircraft.cd0 * info.dragFactor, 100000.0);
     m.aircraft.maxThrustN = roundTo(base.aircraft.maxThrustN * info.thrustFactor, 1000.0);
     if (info.hasFault) m.sim.faults.push_back(info.fault);
 
