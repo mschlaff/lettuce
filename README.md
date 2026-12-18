@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/lettuce-chan.png" alt="Lettuce-chan, the project mascot: a green-haired girl in a lettuce-leaf dress and tactical gear, holding a rifle marked LETTUCE" width="300">
+  <img src="docs/lettuce-chan.png" alt="Lettuce-chan, the project mascot: a green-haired girl in a lettuce-leaf dress, cap and tactical gear, holding a rifle marked LETTUCE, with a camera drone flying beside her" width="300">
 </p>
 <p align="center"><sub><b>Lettuce-chan</b>, unit L-001: the project mascot</sub></p>
 
