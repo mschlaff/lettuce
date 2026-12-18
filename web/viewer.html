@@ -984,6 +984,7 @@
       camAim: idx.camAim !== undefined ? a[idx.camAim] : -1,
       camSeen: idx.camSeen !== undefined ? a[idx.camSeen] : 0,
       camRoll: idx.camRoll !== undefined ? lerpAngle(a[idx.camRoll], b[idx.camRoll], u) : 0,
+      camFov: idx.camFov !== undefined ? L("camFov") : run.camera ? run.camera.hfovDeg : 30,
       ended: time > fr[fr.length - 1][idx.t] + 1e-6,
     };
   }
@@ -1597,6 +1598,7 @@
   // full treatment (estimate, bright track, label box).
   // ---- camera
   const hasCam = (r) => !!r && !!r.camera && r.camera.enabled && Array.isArray(r.camera.targets) && F.camPan !== undefined;
+  const camNow = (s) => ({ ...run.camera, hfovDeg: s.camFov });   // zoomed in or not
   const camQuat = (s) => Sim.cameraQuat(Sim.attitudeQuat(s.heading * Math.PI / 180, s.gamma * Math.PI / 180, s.bank * Math.PI / 180),
     s.camPan * Math.PI / 180, s.camTilt * Math.PI / 180, s.camRoll * Math.PI / 180);
   // A target's located position is shown once the aircraft has been there.
@@ -1608,7 +1610,7 @@
   }
   function drawFootprint(ctx, s, strong) {
     if (s.ended) return;
-    const pts = Sim.cameraFootprint(run.camera, { x: s.e, y: s.n, z: s.alt }, s.heading, s.gamma, s.bank, s.camPan, s.camTilt, s.camRoll, 3000);
+    const pts = Sim.cameraFootprint(camNow(s), { x: s.e, y: s.n, z: s.alt }, s.heading, s.gamma, s.bank, s.camPan, s.camTilt, s.camRoll, 3000);
     ctx.beginPath();
     pts.forEach((q, k) => { const [x, y] = toScreen(q.x, q.y); if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
     ctx.closePath();
@@ -1855,7 +1857,7 @@
     if (!w || !h) return;
     if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
     const ctx = cv.getContext("2d");
-    const c = run.camera;
+    const c = camNow(s);
     if (s.ended) {
       ctx.fillStyle = C.ground; ctx.fillRect(0, 0, w, h);
       ctx.fillStyle = C.dim; ctx.font = FONT(500, 13 * dpr); ctx.textAlign = "center"; ctx.fillText("No picture: landed", w / 2, h / 2); ctx.textAlign = "left";
@@ -1872,7 +1874,7 @@
       const x = p.u * sx, y = p.v * sy;
       const inside = p.u >= 0 && p.u < c.widthPx && p.v >= 0 && p.v < c.heightPx;
       const seen = inside && s.camSeen > 0 && Math.hypot(tg.trueE - pos.x, tg.trueN - pos.y, pos.z) <= 3000;
-      const b = Math.max(14 * dpr, 6 * w / p.depth), q = 4 * dpr;
+      const b = Math.max(14 * dpr, 100 * w / p.depth / s.camFov), q = 4 * dpr;
       const marks = new Path2D();
       for (const [cx, cy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
         const X = x + cx * b / 2, Y = y + cy * b / 2;
@@ -1950,7 +1952,7 @@
     $("vCamAim").textContent = s.ended ? "–" : camAimText(s);
     const pan = ((s.camPan + 540) % 360) - 180;
     $("vCamGimbal").textContent = s.ended ? "–"
-      : `${Math.abs(pan).toFixed(0)}° ${Math.abs(pan) < 0.5 ? "ahead" : pan > 0 ? "right" : "left"}, ${Math.abs(s.camTilt).toFixed(0)}° ${s.camTilt < 0 ? "up (at its limit)" : "down"}`;
+      : `${Math.abs(pan).toFixed(0)}° ${Math.abs(pan) < 0.5 ? "ahead" : pan > 0 ? "right" : "left"}, ${Math.abs(s.camTilt).toFixed(0)}° ${s.camTilt < 0 ? "up (at its limit)" : "down"}${s.camFov < 0.95 * run.camera.hfovDeg ? `, zoomed in ${(run.camera.hfovDeg / s.camFov).toFixed(1)}×` : ""}`;
     const tgs = run.camera.targets;
     const shown = tgs.map((tg, i) => i).filter((i) => tgs[i].estE !== undefined && camRevealed(s, i));
     if (run.search) {

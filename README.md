@@ -34,8 +34,8 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 | Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:18 |
 | **Camera target localization**: 4 targets, really 32 m on average from where they were reported | each located to 3.3 m on average (0.9 m with a calibrated compass) from 50 to 70 sightings |
 | Team of 3, **camera sightings pooled** across aircraft | all 8 targets located, 3.1 m on average |
-| **Search and supply drop**: a lost hiker somewhere in 2.3 km², 30% of it under trees, 5 rocks and stumps that look like them, light gusts (200 hiding places) | 1 aircraft: supplies delivered in 90% of flights, typically 11 min after launch. 3 aircraft: 90%, typically 5 min. They land 10 m away (median), about 2 min after the first glimpse |
-| Same search, **the finder's engine fails** before it can drop | a teammate takes over the drop; supplies land 19 m away |
+| **Search and supply drop**: a lost hiker somewhere in 2.3 km², 30% of it under trees, 5 rocks and stumps that look like them, light gusts (200 hiding places) | 1 aircraft: supplies delivered in 93% of flights, typically 11 min after launch. 3 aircraft: 90%, typically 5 min. They land 10 m away (median), about 2 min after the first glimpse |
+| Same search, **the finder's engine fails** before it can drop | a teammate takes over the drop; supplies land 15 m away |
 | **Four-way crossing**: 4 aircraft meet in the middle | each aircraft assigned the target across from it: closest approach 186 m with traffic avoidance, **12 m** without |
 
 The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise and every dropped radio message.
@@ -534,17 +534,17 @@ Running a team from the command line:
 
 ![Three aircraft searching for a hiker among trees](docs/search.png)
 
-*UAV-2 has found the hiker and is turning onto its supply run. Orange crosses are lookalikes already checked and ruled out; green bands are strips already searched.*
+*UAV-3 has found the hiker and is turning onto its supply run. Orange crosses are lookalikes already checked and ruled out; green bands are strips already searched.*
 
 ![The cameras of all three aircraft](docs/cameras.png)
 
-*All three cameras at once, as UAV-2 comes in low over the trees to drop the supplies.*
+*All three cameras at once, as UAV-3 comes in low over the trees to drop the supplies.*
 
 Somewhere in an area there is a lost hiker, or a campsite. The flight software gets the corners of the area and nothing else: the seed decides where they are, where the trees grow, and where the lookalikes lie, and the aircraft have to see them. It works with one aircraft or a team of up to 6, and every aircraft carries one supply package.
 
 1. **Sweep.** The area is cut into parallel strips, a little narrower than the camera's view, and shared out in neighbouring blocks. Strips are closer together than the aircraft can turn, so it flies every other one going out and the rest coming back. The camera looks ahead and 45° down. If the first sweep finds nobody, a second goes over the area crossways.
 2. **Spot.** In each camera frame with the hiker in view, the chance of spotting them grows with how many pixels tall they are: about 19% for a 1.7 m person from 250 m up, 41% for a 3 m tent. Three sightings and the aircraft breaks off. Once its first sweep is done, it also goes back to check anything it glimpsed only once or twice.
-3. **Check.** It circles the spot. Each look is noisy evidence for or against, and it keeps circling until it is 99% sure, for at least half a circle (so it has seen the spot from two sides) and up to three. A rock or stump is ruled out, the team hears about it by radio, and the search goes on. Seeing the spot from every side also cancels the compass error that limits a single pass (see *What limits it* above), which puts the hiker within 1 m or so instead of 3.
+3. **Check.** It circles the spot and zooms in 3×, so nearly every frame gives a good look. Each look is noisy evidence for or against, and it keeps circling until it is 99% sure, for at least half a circle (so it has seen the spot from two sides) and one and a half at most. A rock or stump is ruled out, typically after 6 s, the team hears about it by radio, and the search goes on. Seeing the spot from every side also cancels the compass error that limits a single pass (see *What limits it* above), which puts the hiker within 1 m or so instead of 3.
 4. **Drop.** It goes straight into a 1.2 km run into the wind, down to 60 m, predicts at every step where the package would land if it let go now, and releases when that point is level with the hiker. More than 20 m off to one side, it goes around instead.
 5. **The team.** Each aircraft has its own height, 40 m apart, all the way home, and only the one making the drop leaves it, waiting for anyone below to be well clear first. Everyone else stops searching and heads home, then circles until the supplies are away. If the dropping aircraft fails first, the nearest teammate takes over. If an aircraft fails while searching, its strips are shared out again.
 
@@ -558,15 +558,15 @@ Three aircraft, 200 hiding places each:
 
 | Ground under trees | Lookalikes | Supplies delivered | Typical time | Fooled by a lookalike |
 | --- | --- | --- | --- | --- |
-| none | 5 | 99% | 4.9 min | 0.5% |
-| 30% | 5 | 89.5% | 5.4 min | 1.5% |
-| 60% | 5 | 82% | 6.6 min | 2% |
-| 80% | 5 | 73.5% | 7.7 min | 3.5% |
-| 30% | 20 | 85.5% | 6.3 min | 7% |
+| none | 5 | 100% | 4.7 min | 0% |
+| 30% | 5 | 89.5% | 5.3 min | 0% |
+| 60% | 5 | 83.5% | 5.8 min | 1% |
+| 80% | 5 | 73.5% | 7.0 min | 0% |
+| 30% | 20 | 88% | 6.0 min | 0% |
 
-Nearly every failure is a hiker under trees that no camera ever saw, in either sweep. The rest are wrong calls: under trees there are fewer looks to go on, so now and then a stump passes for a hiker, or the real hiker is ruled out. Circling longer before the drop would make wrong calls rarer, and the supplies later.
+Nearly every failure is a hiker under trees that no camera ever saw, in either sweep. The rest are wrong calls, about 1 in 100: the real hiker is ruled out, or a stump passes for one.
 
-**Keeping apart.** Six aircraft searching 2.3 km² is crowded: in 600 flights they came inside the 120 m / 30 m separation limit 11 times. In 200 flights each, teams of 2, 3 and 4 never did, and a team of 5 did once.
+**Keeping apart.** Six aircraft searching 2.3 km² is crowded: in 600 flights they came inside the 120 m / 30 m separation limit 18 times. Teams of 2 to 5 never did, in 200 flights each.
 
 **What it leaves out:** the ground is flat, so no hills hide anyone. Apart from the trees, each camera frame is an independent chance, which is kinder than real life. The camera never mixes up two things lying close together. Trees don't catch the parachute. The aircraft doesn't get lighter when it drops the package, and the hiker stays put.
 

@@ -1109,7 +1109,7 @@
     let tracks = cues.map(newTrack);
     const cameraRng = new Rng((sc.seed ^ 0x51ED270B) | 0);
     const cameraEvery = Math.max(1, Math.round(1.0 / (controlDt * cc.rateHz)));
-    const cam = { pan: 0.0, tilt: 0.0, roll: 0.0, aim: -1, seen: 0 };
+    const cam = { pan: 0.0, tilt: 0.0, roll: 0.0, aim: -1, seen: 0, fov: m.camera.hfovDeg };
     let lastAim = -1;
     let spotChance = null, searchAim = -1, searchSpot = null;   // search missions (mirrors Simulation::setSearchTargets, lookAt, lookAhead)
     // Gimbal stabilization (mirrors Simulation::stepGimbal).
@@ -1211,6 +1211,7 @@
       cam.roll = levelRoll(body, cam.pan, cam.tilt);
     }
     function detectTargets(est) {
+      const cc = Object.assign({}, m.camera, { hfovDeg: cam.fov });
       const minSin = Math.sin(deg2rad(cc.minDepressionDeg));
       const height = est.z - GROUND_ALT;
       const bodyEst = attitudeQuat(est.heading, est.gamma, est.bank);
@@ -1228,7 +1229,7 @@
         if (!px) continue;
         const range = vnorm(vsub(truth[j], s));
         if (range > cc.maxRange) continue;
-        if (spotChance && cameraRng.uniform() >= spotChance(j, s)) continue;
+        if (spotChance && cameraRng.uniform() >= spotChance(cc, j, s)) continue;
         const du = cameraRng.gaussian();
         const dv = cameraRng.gaussian();
         px.u += cc.pixelSigma * du;
@@ -1305,9 +1306,13 @@
           const due = k % cameraEvery === 0;
           if (due) chooseAim();
           stepGimbal(est);
+          if (spotChance) {  // zoom in once the swing to the spot is over
+            const goal = cc.hfovDeg / (lastAim >= 0 && swing.t >= swing.len ? SEARCH_ZOOM : 1.0);
+            cam.fov += (goal - cam.fov) * (controlDt / ZOOM_TAU);
+          }
           if (due) detectTargets(est);
         }
-        Object.assign(f, { camPan: cam.pan, camTilt: cam.tilt, camAim: cam.aim, camSeen: cam.seen, camRoll: cam.roll });
+        Object.assign(f, { camPan: cam.pan, camTilt: cam.tilt, camAim: cam.aim, camSeen: cam.seen, camRoll: cam.roll, camFov: cam.fov });
 
         if (nav.outcome !== "running") {
           result.time = t;
@@ -1401,7 +1406,7 @@
   }
   const REPLAY_FIELDS = ["t", "e", "n", "alt", "speed", "heading", "bank", "gamma", "throttle", "tgtHeading", "tgtAlt", "tgtSpeed", "wp",
     "estE", "estN", "estAlt", "sigE", "sigN", "corr", "windE", "windN", "trueWindE", "trueWindN", "mode", "gps", "link", "engine", "energy",
-    "camPan", "camTilt", "camAim", "camSeen", "camRoll"];
+    "camPan", "camTilt", "camAim", "camSeen", "camRoll", "camFov"];
 
   // Recorder (mirrors ReplayRecorder): frames downsampled to `rateHz`.
   function makeRecorder(rateHz, team) {
@@ -1418,7 +1423,7 @@
             r2(rad2deg(tg.heading)), r2(tg.altitude), r2(tg.airspeed), f.wp,
             r2(nv.x), r2(nv.y), r2(nv.z), r2(nv.sigE), r2(nv.sigN), r3(nv.corrEN), r2(nv.windE), r2(nv.windN),
             r2(f.wind[0]), r2(f.wind[1]), f.mode, f.gpsOk ? 1 : 0, f.linkOk ? 1 : 0, f.engineOk ? 1 : 0, r4(f.energy),
-            r2(rad2deg(f.camPan)), r2(rad2deg(f.camTilt)), f.camAim, f.camSeen, r2(rad2deg(f.camRoll))];
+            r2(rad2deg(f.camPan)), r2(rad2deg(f.camTilt)), f.camAim, f.camSeen, r2(rad2deg(f.camRoll)), r2(f.camFov)];
           if (team) row.push(f.target, f.avoid ? 1 : 0, f.heard);
           frames.push(row);
           nextSample += period;
@@ -1480,7 +1485,7 @@
   // Search and supply drop. Mirrors search.hpp / search.cpp: see there for how it works.
   const SPOT_SIGHTINGS = 3, MAX_DROP_MISS = 20.0, DROP_RUN_IN = 1200.0, DROP_RUN_OUT = 900.0, WIND_AVERAGE_TAU = 30.0;
   const STRIP_OVERLAP = 0.8, CHUTE_DELAY = 1.0, FREE_FALL_SPEED = 50.0, CHUTE_SPEED = 6.0, PREDICT_DT = 0.01;
-  const LOOK_SIGMA = 3.0, SURE_EVIDENCE = 20.7, MIN_CIRCLES = 0.5, MAX_CIRCLES = 3.0, SAME_PLACE = 40.0, SECTORS = 16, CANOPY_GAP = 0.4;
+  const LOOK_SIGMA = 3.0, SURE_EVIDENCE = 20.7, MIN_CIRCLES = 0.5, MAX_CIRCLES = 1.5, SEARCH_ZOOM = 3.0, ZOOM_TAU = 0.5, SAME_PLACE = 40.0, SECTORS = 16, CANOPY_GAP = 0.4;
   const vfov = (c) => 2.0 * Math.atan(Math.tan(deg2rad(c.hfovDeg) / 2.0) * c.heightPx / c.widthPx);
   const searchSwath = (c, altitude) => 2.0 * ((altitude - GROUND_ALT) / Math.sin(deg2rad(IDLE_DEPRESSION_DEG))) * Math.tan(deg2rad(c.hfovDeg) / 2.0);
   const searchLookAhead = (c, altitude) => (altitude - GROUND_ALT) / Math.tan(deg2rad(IDLE_DEPRESSION_DEG) + vfov(c) / 2.0);
@@ -1815,7 +1820,7 @@
     const camCues = search ? scene.objects : m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
     const camTruth = search ? camCues : cameraTruth(camCues, m.camera, m.sensors.seed);
     for (const a of agents) {
-      if (search) a.flight.setSearchTargets(camTruth, (i, from) => sceneSpotChance(scene, m.camera, i, from));
+      if (search) a.flight.setSearchTargets(camTruth, (c, i, from) => sceneSpotChance(scene, c, i, from));
       else a.flight.setCameraTargets(camCues, camTruth);
     }
     const available = (a) => !a.flight.finished && (a.flight.nav.mode === MODE.Mission || a.flight.nav.mode === MODE.Hold);

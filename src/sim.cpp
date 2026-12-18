@@ -80,6 +80,7 @@ void Simulation::begin(std::ostream* csv) {
     }
     tracks_.assign(cues_.size(), TargetTrack{});
     cameraRng_ = Rng(sc.seed ^ 0x51ED270Bu);
+    fovDeg_ = cfg_.camera.hfovDeg;
     cameraEvery_ = std::max(1L, std::lround(1.0 / (controlDt_ * cfg_.camera.rateHz)));
     lastAim_ = -1;
     gimbalReady_ = false;
@@ -205,7 +206,8 @@ void Simulation::stepGimbal(const NavState& nav) {
 // BELIEVED pose and the noisy gimbal encoders: see camera.hpp. Returns how
 // many targets were located.
 int Simulation::detectTargets(const NavState& nav) {
-    const CameraConfig& cc = cfg_.camera;
+    CameraConfig cc = cfg_.camera;
+    cc.hfovDeg = fovDeg_;
     const double minSin = std::sin(deg2rad(cc.minDepressionDeg));
     const double height = nav.pos.z - cc.groundAlt;
     const Quat bodyEst = attitudeQuat(nav.heading, nav.gamma, nav.bank);
@@ -223,7 +225,7 @@ int Simulation::detectTargets(const NavState& nav) {
         if (!projectToPixel(cc, s.pos, camTrue, truth_[i], px)) continue;
         const double range = (truth_[i] - s.pos).norm();
         if (range > cc.maxRange) continue;
-        if (spotChance_ && cameraRng_.uniform() >= spotChance_(i, s.pos)) continue;
+        if (spotChance_ && cameraRng_.uniform() >= spotChance_(cc, i, s.pos)) continue;
         const double du = cameraRng_.gaussian();
         const double dv = cameraRng_.gaussian();
         px.u += cc.pixelSigma * du;
@@ -313,10 +315,15 @@ bool Simulation::step() {
             const bool due = k % cameraEvery_ == 0;
             if (due) chooseAim();
             stepGimbal(nav);
+            if (spotChance_) {  // zoom in once the swing to the spot is over
+                const double goal = cfg_.camera.hfovDeg / (lastAim_ >= 0 && swingT_ >= swingLen_ ? kSearchZoom : 1.0);
+                fovDeg_ += (goal - fovDeg_) * (controlDt_ / kZoomTau);
+            }
             if (due) f.camSeen = detectTargets(nav);
             f.camPan = gimbalPan_;
             f.camTilt = gimbalTilt_;
             f.camRoll = gimbalRoll_;
+            f.camFovDeg = fovDeg_;
             f.camAim = lastAim_;
         }
 

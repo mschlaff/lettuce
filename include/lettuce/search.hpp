@@ -13,7 +13,7 @@
 //            many pixels tall they are. Trees hide them from some
 //            directions and not others, so if the first sweep finds nobody,
 //            a second goes over the area crossways.
-//   Confirm  After kSpotSightings the aircraft circles the spot. Seeing it
+//   Confirm  After kSpotSightings the aircraft circles the spot and zooms in. Seeing it
 //            from every side averages out the compass error, and each look is
 //            noisy evidence for or against: it keeps circling until it is
 //            99% sure, for kMinCircles to kMaxCircles. A lookalike is ruled out, by
@@ -38,10 +38,12 @@
 namespace lettuce {
 
 constexpr int kSpotSightings = 3;       // sightings before breaking off to circle
+constexpr double kSearchZoom = 3.0;     // how far the camera zooms in on a spot it is checking
+constexpr double kZoomTau = 0.5;        // s
 constexpr double kLookSigma = 3.0;      // noise on one look's evidence, where a hiker averages +1 and a lookalike -1
 constexpr double kSureEvidence = 20.7;  // total that makes it 99% sure: ln(99) * sigma^2 / 2
 constexpr double kMinCircles = 0.5;     // seen from two sides at least, so the spot is located well enough
-constexpr double kMaxCircles = 3.0;     // then go with the likelier answer
+constexpr double kMaxCircles = 1.5;     // then go with the likelier answer
 constexpr double kSamePlace = 40.0;     // m: closer than this to a ruled-out spot is the same thing
 constexpr double kMaxDropMiss = 20.0;   // m to the side; further off, go around
 constexpr double kDropRunIn = 1200.0;   // m, run up to the hiker: shorter, and it often has to go around

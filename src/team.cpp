@@ -1117,7 +1117,7 @@ TeamResult TeamSimulation::run() {
         cues = truth = res.search.scene.objects;
     }
     for (Agent& a : agents) {
-        if (search) a.sim.setSearchTargets(truth, [&](std::size_t i, const Vec3& from) { return res.search.scene.spotChance(m.sim.camera, i, from); });
+        if (search) a.sim.setSearchTargets(truth, [&](const CameraConfig& c, std::size_t i, const Vec3& from) { return res.search.scene.spotChance(c, i, from); });
         else a.sim.setCameraTargets(cues, truth);
         a.sim.begin();
         a.sim.navigator().setRoute(route(a), a.home);
