@@ -328,6 +328,11 @@
       req(t.reallocateAfter >= 0, "reallocateAfter can't be negative");
       m.team = t;
     }
+    m.search = null;
+    if (input.search !== undefined && input.search !== null) {
+      const sv = sec(input, "search");
+      m.search = { subject: str(sv, "subject", "hiker"), altitude: num(sv, "altitude", 250), dropAltitude: num(sv, "dropAltitude", 60) };
+    }
     if (m.team && m.team.vehicles.length >= 2) {
       for (const ft of m.faults) req(ft.vehicle >= 1 && ft.vehicle <= m.team.vehicles.length, "a fault's vehicle must be one of the team's aircraft");
       for (const w of m.waypoints) req((w.vehicle || 0) >= 0 && (w.vehicle || 0) <= m.team.vehicles.length, "a target's vehicle must be 0 (any) or one of the team's aircraft");
@@ -365,6 +370,19 @@
     req(f.glideSpeed >= p.minAirspeed, "glideSpeed is below minAirspeed");
     req(f.energyReserveS >= 0, "energyReserveS can't be negative");
     req(f.energyMargin >= 1, "energyMargin must be at least 1");
+    if (m.search) {
+      const q = m.search, ps = m.waypoints;
+      req(q.subject === "hiker" || q.subject === "campsite", 'search subject must be "hiker" or "campsite"');
+      req(q.altitude >= 100 && q.altitude <= 1000, "search altitude must be 100-1000 m");
+      req(q.dropAltitude >= 40 && q.dropAltitude <= 300, "search dropAltitude must be 40-300 m");
+      req(ps.length >= 3, "a search area needs at least three corners");
+      const area = ps.reduce((s, a, i) => { const b = ps[(i + 1) % ps.length]; return s + 0.5 * (a.e * b.n - b.e * a.n); }, 0.0);
+      req(Math.abs(area) >= 10000, "the search area is too small (under 1 hectare)");
+      req(m.camera.enabled, "a search needs the camera on");
+      req(m.camera.minDepressionDeg <= 35 && m.camera.maxRange >= 2 * q.altitude,
+        "the camera can't see the ground it searches: lower minDepressionDeg or raise maxRange");
+      req(searchStrips(m).length <= 200, "the search area is too big for this altitude (over 200 strips)");
+    }
     return m;
   }
 
@@ -722,6 +740,7 @@
       this.holdCenter = { x: 0, y: 0, z: 0 }; this.rtlStart = { x: 0, y: 0, z: 0 };
       this.index = 0; this.mode = MODE.Mission; this.outcome = "running";
       this.routeStart = this.home; this.standBy = false; this.standByAlt = 100.0; this.standingBy = false;
+      this.orbit = null;   // search missions: { x, y, z, speed } to circle instead of flying the route
       this.last = { heading: 0.0, altitude: 100.0, airspeed: 30.0, useCourse: false, glide: false };
     }
     setHome(h) { this.home = h; this.legStart = h; this.routeStart = h; }
@@ -783,6 +802,13 @@
 
       switch (this.mode) {
         case MODE.Mission: {
+          if (this.orbit) {
+            tg.heading = followOrbit(this.orbit, g.loiterRadius, p);
+            tg.useCourse = true;
+            tg.altitude = this.orbit.z;
+            tg.airspeed = this.orbit.speed;
+            break;
+          }
           while (this.index < wps.length) {
             const b = wps[this.index];
             const inRadius = Math.hypot(b.x - p.x, b.y - p.y) <= g.acceptanceRadius;
@@ -1082,6 +1108,7 @@
     const cameraEvery = Math.max(1, Math.round(1.0 / (controlDt * cc.rateHz)));
     const cam = { pan: 0.0, tilt: 0.0, roll: 0.0, aim: -1, seen: 0 };
     let lastAim = -1;
+    let spotSize = 0.0, searchAim = -1;   // search missions (mirrors Simulation::setSearchTarget, lookAt, lookAhead)
     // Gimbal stabilization (mirrors Simulation::stepGimbal).
     let gimbalReady = false, heldAim = -1;
     let gyroPrev = null, gimbalAtt = null, aimRel = null;
@@ -1092,6 +1119,7 @@
       return tr.sightings >= 5 ? { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: GROUND_ALT } : { x: cue.x, y: cue.y, z: GROUND_ALT };
     };
     function chooseAim() {
+      if (spotSize > 0.0) { lastAim = searchAim; return; }
       let aim = -1;
       const wi = nav.index;
       if (nav.mode === MODE.Mission && wi < nav.wps.length) {
@@ -1194,7 +1222,9 @@
       for (let j = 0; j < truth.length; ++j) {
         const px = projectToPixel(cc, s, camTrue, truth[j]);
         if (!px) continue;
-        if (vnorm(vsub(truth[j], s)) > cc.maxRange) continue;
+        const range = vnorm(vsub(truth[j], s));
+        if (range > cc.maxRange) continue;
+        if (spotSize > 0.0 && cameraRng.uniform() >= spotChance(spotSize * focalPx(cc) / range)) continue;
         const du = cameraRng.gaussian();
         const dv = cameraRng.gaussian();
         px.u += cc.pixelSigma * du;
@@ -1219,6 +1249,9 @@
       linkOk: () => !linkLost,
       state: () => s,
       setCameraTargets(c, t) { cues = c; truth = t; tracks = cues.map(newTrack); },
+      setSearchTarget(where, size) { flight.setCameraTargets([where], [where]); spotSize = size; },
+      lookAt(where) { cues = [where]; searchAim = 0; },
+      lookAhead() { searchAim = -1; },
       cameraTracks: () => tracks,
       cameraCues: () => cues,
       cameraTruthTargets: () => truth,
@@ -1412,10 +1445,10 @@
 
   // Runs a mission and returns a replay object in the same format as
   // `lettuce --replay` (lettuce/replay@1). A mission with a team of two or
-  // more aircraft is flown by simulateTeam.
+  // more aircraft, or a search, is flown by simulateTeam.
   function simulate(missionInput, opts = {}) {
     const m = normalizeMission(missionInput);
-    if (m.team && m.team.vehicles.length >= 2) return simulateTeam(m, opts);
+    if (m.search || (m.team && m.team.vehicles.length >= 2)) return simulateTeam(m, opts);
     const flight = makeFlight(m, opts);
     const rec = makeRecorder(opts.replayRateHz || 10, false);
     flight.observer = rec.onFrame;
@@ -1436,6 +1469,93 @@
     };
   }
 
+
+  // ---------------------------------------------------------------- search
+
+  // Search and supply drop. Mirrors search.hpp / search.cpp: see there for how it works.
+  const SPOT_SIGHTINGS = 3, MAX_DROP_MISS = 20.0, DROP_RUN_IN = 1600.0, DROP_RUN_OUT = 600.0, WIND_AVERAGE_TAU = 30.0;
+  const STRIP_OVERLAP = 0.8, CHUTE_DELAY = 1.0, FREE_FALL_SPEED = 50.0, CHUTE_SPEED = 6.0, PREDICT_DT = 0.01;
+  const vfov = (c) => 2.0 * Math.atan(Math.tan(deg2rad(c.hfovDeg) / 2.0) * c.heightPx / c.widthPx);
+  const searchSwath = (c, altitude) => 2.0 * ((altitude - GROUND_ALT) / Math.sin(deg2rad(IDLE_DEPRESSION_DEG))) * Math.tan(deg2rad(c.hfovDeg) / 2.0);
+  const searchLookAhead = (c, altitude) => (altitude - GROUND_ALT) / Math.tan(deg2rad(IDLE_DEPRESSION_DEG) + vfov(c) / 2.0);
+  const areaBounds = (ps) => ({
+    loE: Math.min(...ps.map((w) => w.e)), hiE: Math.max(...ps.map((w) => w.e)),
+    loN: Math.min(...ps.map((w) => w.n)), hiN: Math.max(...ps.map((w) => w.n)),
+  });
+  function searchStrips(m) {
+    const ps = m.waypoints, { loE, hiE, loN, hiN } = areaBounds(ps);
+    const north = hiN - loN >= hiE - loE;
+    const loV = north ? loE : loN, hiV = north ? hiE : hiN;
+    const alt = m.search.altitude, look = searchLookAhead(m.camera, alt);
+    const speed = m.aircraft.cruiseSpeed;
+    const radius = speed * speed / (GRAVITY * Math.tan(0.8 * deg2rad(m.aircraft.maxBankDeg)));
+    const n = Math.max(1, Math.ceil((hiV - loV) / (STRIP_OVERLAP * searchSwath(m.camera, alt))));
+    const width = (hiV - loV) / n;
+    const strips = [];
+    for (let i = 0; i < n; ++i) {
+      const v0 = loV + i * width, v1 = v0 + width;
+      let lo = 1e18, hi = -1e18;
+      for (let k = 0; k < ps.length; ++k) {
+        const p = ps[k], q = ps[(k + 1) % ps.length];
+        let pu = north ? p.n : p.e, pv = north ? p.e : p.n, qu = north ? q.n : q.e, qv = north ? q.e : q.n;
+        if (pv > qv) { [pu, qu] = [qu, pu]; [pv, qv] = [qv, pv]; }
+        if (qv < v0 || pv > v1) continue;
+        const slope = qv > pv ? (qu - pu) / (qv - pv) : 0.0;
+        const u0 = pv < v0 ? pu + slope * (v0 - pv) : pu;
+        const u1 = qv > v1 ? pu + slope * (v1 - pv) : qu;
+        lo = Math.min(lo, u0, u1);
+        hi = Math.max(hi, u0, u1);
+      }
+      const v = v0 + 0.5 * width;
+      lo -= look + radius;
+      hi += look + radius;
+      const a = north ? { x: v, y: lo, z: alt } : { x: lo, y: v, z: alt };
+      const b = north ? { x: v, y: hi, z: alt } : { x: hi, y: v, z: alt };
+      strips.push({ a, b, mid: { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, z: (a.z + b.z) * 0.5 } });
+    }
+    return strips;
+  }
+  function insideArea(ps, e, n) {
+    let isIn = false;
+    for (let i = 0, j = ps.length - 1; i < ps.length; j = i++) {
+      const a = ps[i], b = ps[j];
+      if ((a.n > n) !== (b.n > n) && e < (b.e - a.e) * (n - a.n) / (b.n - a.n) + a.e) isIn = !isIn;
+    }
+    return isIn;
+  }
+  function searchTruth(m) {
+    const ps = m.waypoints, { loE, hiE, loN, hiN } = areaBounds(ps);
+    const rng = new Rng((m.sensors.seed ^ 0x5EA2C4) | 0);
+    for (let i = 0; i < 1000; ++i) {
+      const e = loE + (hiE - loE) * rng.uniform();
+      const n = loN + (hiN - loN) * rng.uniform();
+      if (insideArea(ps, e, n)) return { x: e, y: n, z: GROUND_ALT };
+    }
+    return { x: ps[0].e, y: ps[0].n, z: GROUND_ALT };
+  }
+  const subjectSize = (subject) => (subject === "campsite" ? 3.0 : 1.7);
+  const spotChance = (pixels) => clamp((pixels - 4.0) / 40.0, 0.0, 1.0);
+  function stepPackage(p, wind, dt) {
+    const vt = p.age < CHUTE_DELAY ? FREE_FALL_SPEED : CHUTE_SPEED;
+    const ax = p.vel.x - wind.x, ay = p.vel.y - wind.y, az = p.vel.z - wind.z;
+    const k = GRAVITY * Math.sqrt(ax * ax + ay * ay + az * az) / (vt * vt);
+    p.vel = { x: p.vel.x - ax * k * dt, y: p.vel.y - ay * k * dt, z: p.vel.z + (-GRAVITY - az * k) * dt };
+    p.pos = { x: p.pos.x + p.vel.x * dt, y: p.pos.y + p.vel.y * dt, z: p.pos.z + p.vel.z * dt };
+    p.age += dt;
+  }
+  function predictLanding(pos, vel, wind) {
+    const p = { pos, vel, age: 0.0 };
+    while (p.pos.z > GROUND_ALT) stepPackage(p, wind, PREDICT_DT);
+    return p.pos;
+  }
+  // Order to fly strips in (mirrors sweepOrder in team.cpp).
+  function sweepOrder(planIn, from, tp) {
+    const plan = planIn.slice().sort((a, b) => a - b);
+    if (!plan.length) return plan;
+    if (dist2(from, tp[plan[plan.length - 1]]) < dist2(from, tp[plan[0]])) plan.reverse();
+    return plan.filter((_, i) => i % 2 === 0).concat(plan.filter((_, i) => i % 2 === 1).reverse());
+  }
+  const clockText = (t) => { const s = Math.round(t); return `${Math.floor(s / 60)}:${s % 60 < 10 ? "0" : ""}${s % 60}`; };
 
   // ---------------------------------------------------------------- team
 
@@ -1611,10 +1731,16 @@
   }
 
   function simulateTeam(m, opts = {}) {
-    const team = m.team, cc = team.comms, sep = team.separation;
-    const n = team.vehicles.length, nt = m.waypoints.length;
-    const tp = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
-    const pins = m.waypoints.map((w) => (w.vehicle || 0) - 1);
+    // A search can be flown by one aircraft: a team of one.
+    const team = m.team && m.team.vehicles.length ? m.team
+      : Object.assign(normalizeMission(Object.assign({}, m, { team: {}, search: null })).team, { vehicles: [Object.assign({ name: "UAV-1" }, m.start)] });
+    const cc = team.comms, sep = team.separation;
+    const search = m.search, strips = search ? searchStrips(m) : [];
+    const n = team.vehicles.length, nt = search ? strips.length : m.waypoints.length;
+    const tp = search ? strips.map((s) => s.mid) : m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
+    const pins = search ? [] : m.waypoints.map((w) => (w.vehicle || 0) - 1);
+    const list = (tasks) => (search ? `${tasks.length === 1 ? "strip" : "strips"} ${tasks.map((t, i) => (i ? (i + 1 === tasks.length ? " and " : ", ") : "") + (t + 1)).join("")}` : listTargets(tasks));
+    const found = { foundAt: -1.0, foundBy: -1, site: { x: 0.0, y: 0.0 }, drops: [] };
     const rateHz = opts.replayRateHz || 10;
 
     const res = {
@@ -1635,16 +1761,41 @@
         id: i, name: v.name, flight, rec, home: { x: v.e, y: v.n, z: v.alt }, homeSpeed: v.speed, headingDeg: v.headingDeg,
         plan: [], done: new Array(nt).fill(0), peers: [], orphanSince: new Array(nt).fill(-1.0), lastIndex: 0,
         nav: null, navValid: false, avoiding: false, avoidUntil: -1.0, avoidSign: 1.0, avoidClimb: 0.0, avoidAlt: 0.0, briefed: false,
+        job: "sweep", found: false, delivered: false, claims: false, stoodDown: false, site: null, circled: 0.0, lastBearing: 0.0,
+        wind: { x: 0.0, y: 0.0, z: 0.0 }, runFrom: null, runTo: null,
       };
     });
     // Camera: every aircraft looks for the same targets (one draw for the team).
-    const camCues = m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
-    const camTruth = cameraTruth(camCues, m.camera, m.sensors.seed);
-    for (const a of agents) a.flight.setCameraTargets(camCues, camTruth);
+    const camCues = search ? [searchTruth(m)] : m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
+    const camTruth = search ? camCues : cameraTruth(camCues, m.camera, m.sensors.seed);
+    for (const a of agents) {
+      if (search) a.flight.setSearchTarget(camTruth[0], subjectSize(search.subject));
+      else a.flight.setCameraTargets(camCues, camTruth);
+    }
     const available = (a) => !a.flight.finished && (a.flight.nav.mode === MODE.Mission || a.flight.nav.mode === MODE.Hold);
+    const cruise = m.aircraft.cruiseSpeed;
+    // Heights that keep aircraft apart. A search brings everyone home at once, so stack them.
+    const level = sep.verticalBuffer + 10.0;
+    const searchAlt = (a) => search.altitude + level * (a.id % 3);   // neighbours differ
+    const homeZ = (a) => a.home.z + (search ? level * a.id : 0.0);
+    const stripRoute = (a) => {
+      const wps = [], now = a.flight.nav.wps, i = a.flight.nav.index;
+      let at = a.navValid ? a.nav : a.home;
+      const underWay = i > 0 && i < now.length && now[i].task >= 0 && now[i - 1].task === now[i].task ? now[i].task : -1;
+      if (underWay >= 0 && a.plan.includes(underWay)) { wps.push(now[i]); at = now[i]; }
+      for (const t of a.plan) {
+        if (t === underWay) continue;
+        const s = strips[t], fromA = dist2(at, s.a) <= dist2(at, s.b);
+        const z = searchAlt(a);
+        wps.push(Object.assign({ speed: cruise, label: `start of strip ${t + 1}`, task: t }, fromA ? s.a : s.b, { z }));
+        wps.push(Object.assign({ speed: cruise, label: `end of strip ${t + 1}`, task: t }, fromA ? s.b : s.a, { z }));
+        at = wps[wps.length - 1];
+      }
+      return wps;
+    };
     const route = (a) => {
-      const wps = a.plan.map((t) => { const w = m.waypoints[t]; return { x: w.e, y: w.n, z: w.alt, speed: w.speed, label: targetName(t), task: t }; });
-      wps.push({ x: a.home.x, y: a.home.y, z: a.home.z, speed: a.homeSpeed, label: "launch point", task: -1 });
+      const wps = search ? stripRoute(a) : a.plan.map((t) => { const w = m.waypoints[t]; return { x: w.e, y: w.n, z: w.alt, speed: w.speed, label: targetName(t), task: t }; });
+      wps.push({ x: a.home.x, y: a.home.y, z: homeZ(a), speed: a.homeSpeed, label: "launch point", task: -1 });
       return wps;
     };
     const arrival = (from, plan, task) => {
@@ -1655,7 +1806,6 @@
     const predicted = (p, t) => { const age = t - p.heard; return { x: p.pos.x + p.velE * age, y: p.pos.y + p.velN * age, z: p.pos.z + p.velU * age }; };
     // Silent teammates (mirrors kOverdueFactor / kOverdueGraceS in team.cpp).
     const OVERDUE_FACTOR = 1.5, OVERDUE_GRACE_S = 60.0;
-    const cruise = m.aircraft.cruiseSpeed;
     const setDue = (p, t) => {
       const planLen = p.plan.length ? arrival(p.pos, p.plan, p.plan[p.plan.length - 1]) : 0.0;
       p.planDue = t + (OVERDUE_FACTOR * planLen) / cruise + OVERDUE_GRACE_S;
@@ -1671,18 +1821,123 @@
     // Launch briefing: everyone starts with the same picture and runs the same auction.
     {
       const bidders = agents.map((a) => ({ start: a.home, home: a.home, plan: [], id: a.id }));
-      planTeam(bidders, tp, pins);
+      if (search) {
+        const first = strips[0].mid, last = strips[nt - 1].mid, ax = last.x - first.x, ay = last.y - first.y;
+        const along = (b) => b.home.x * ax + b.home.y * ay;
+        bidders.slice().sort((x, y) => along(x) - along(y)).forEach((b, k) => {
+          for (let t = Math.floor(k * nt / n); t < Math.floor((k + 1) * nt / n); ++t) b.plan.push(t);
+          b.plan = sweepOrder(b.plan, b.home, tp);
+        });
+      } else {
+        planTeam(bidders, tp, pins);
+      }
       for (const a of agents) a.plan = bidders[a.id].plan;
       for (const a of agents) {
         a.peers = agents.map((b) => {
           const h = deg2rad(b.headingDeg);
           return { heard: 0.0, lastRx: -1e9, pos: { x: b.home.x, y: b.home.y, z: b.home.z }, velE: b.homeSpeed * Math.sin(h), velN: b.homeSpeed * Math.cos(h),
-            velU: 0.0, mode: 0, available: true, airborne: true, plan: b.plan.slice(), active: true,
+            velU: 0.0, mode: 0, available: true, airborne: true, plan: b.plan.slice(), active: true, claims: false,
             planDue: 0.0, silentLogged: false, stoppedLogged: false };
         });
         for (const p of a.peers) setDue(p, 0.0);
       }
     }
+
+    // Search missions (mirrors startRun, standDown and searchStep in team.cpp).
+    const here = (nav) => ({ x: nav.x, y: nav.y, z: nav.z });
+    const startRun = (a, nav, navigator) => {
+      const wind = Math.sqrt(a.wind.x * a.wind.x + a.wind.y * a.wind.y);
+      const chi = wind >= 1.0 ? Math.atan2(-a.wind.x, -a.wind.y) : Math.atan2(a.site.x - nav.x, a.site.y - nav.y);
+      const ue = Math.sin(chi), un = Math.cos(chi), z = search.dropAltitude;
+      a.runFrom = { x: a.site.x - ue * DROP_RUN_IN, y: a.site.y - un * DROP_RUN_IN, z };
+      a.runTo = { x: a.site.x + ue * DROP_RUN_OUT, y: a.site.y + un * DROP_RUN_OUT, z };
+      a.job = "drop";
+      navigator.orbit = null;
+      navigator.setRoute([
+        Object.assign({ speed: cruise, label: "start of the supply run", task: -1 }, a.runFrom),
+        Object.assign({ speed: cruise, label: "end of the supply run", task: -1 }, a.runTo),
+        { x: a.home.x, y: a.home.y, z: homeZ(a), speed: a.homeSpeed, label: "launch point", task: -1 }], here(nav));
+      a.lastIndex = 0;
+      a.flight.lookAhead();
+    };
+    const standDown = (a, nav, navigator) => {
+      a.claims = false;
+      a.stoodDown = true;
+      a.plan = [];
+      navigator.orbit = null;
+      navigator.setRoute(route(a), here(nav));
+      a.lastIndex = 0;
+      a.flight.lookAhead();
+    };
+    const searchStep = (a, t, nav, navigator, events) => {
+      const say = (text) => events.push({ t, kind: "search", text });
+      const k = t > 0.0 ? (1.0 / m.sim.physicsHz) * m.sim.controlDivider / WIND_AVERAGE_TAU : 1.0;
+      a.wind = { x: a.wind.x + (nav.windE - a.wind.x) * k, y: a.wind.y + (nav.windN - a.wind.y) * k, z: 0.0 };
+      if (!a.found) {
+        const tr = a.flight.cameraTracks()[0];
+        if (tr.sightings < (a.plan.length ? SPOT_SIGHTINGS : 1)) return false;
+        const spot = { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: searchAlt(a) };
+        const bearing = Math.atan2(nav.x - spot.x, nav.y - spot.y);
+        if (a.job !== "confirm") {
+          a.job = "confirm";
+          a.circled = 0.0;
+          a.flight.lookAt(spot);
+          say(`Possible ${search.subject} spotted: circling to confirm`);
+        } else if (dist2(nav, spot) < 1.5 * m.guidance.loiterRadius) {
+          a.circled += wrapPi(bearing - a.lastBearing);
+        }
+        a.lastBearing = bearing;
+        navigator.orbit = { x: spot.x, y: spot.y, z: spot.z, speed: cruise };
+        if (a.circled < 2.0 * PI) return true;
+        a.found = a.claims = true;
+        a.site = spot;
+        say(`${search.subject === "campsite" ? "Campsite" : "Hiker"} confirmed: starting the supply run`);
+        if (found.foundAt < 0.0) { found.foundAt = t; found.foundBy = a.id; found.site = spot; }
+        startRun(a, nav, navigator);
+        return true;
+      }
+      if (a.delivered) {
+        if (!a.stoodDown) standDown(a, nav, navigator);
+        return true;
+      }
+      let other = false, nearest = true;
+      const mine = dist2(nav, a.site);
+      for (let j = 0; j < n; ++j) {
+        const p = a.peers[j];
+        if (j === a.id || !p.active) continue;
+        if (p.claims && (!a.claims || j < a.id)) other = true;
+        const theirs = dist2(predicted(p, t), a.site);
+        if (theirs < mine || (theirs === mine && j < a.id)) nearest = false;
+      }
+      if (!a.claims && !other && nearest) {
+        a.claims = true;
+        a.stoodDown = false;
+        say("Taking over the supply drop");
+        startRun(a, nav, navigator);
+      } else if (other && !a.stoodDown) {
+        say(`A teammate has found the ${search.subject}: search over`);
+        standDown(a, nav, navigator);
+      }
+      if (!a.claims || navigator.mode !== MODE.Mission || navigator.index === 0) return true;
+      if (navigator.index === 1) {
+        a.flight.lookAt(a.site);
+        const ue = (a.runTo.x - a.runFrom.x) / (DROP_RUN_IN + DROP_RUN_OUT), un = (a.runTo.y - a.runFrom.y) / (DROP_RUN_IN + DROP_RUN_OUT);
+        if ((nav.x - a.site.x) * ue + (nav.y - a.site.y) * un < -200.0) return true;
+        const vel = { x: nav.velE, y: nav.velN, z: nav.airspeed * Math.sin(nav.gamma) };
+        const at = predictLanding(here(nav), vel, a.wind);
+        const ox = at.x - a.site.x, oy = at.y - a.site.y;
+        if (ox * ue + oy * un < 0.0) return true;
+        if (Math.abs(ox * un - oy * ue) <= MAX_DROP_MISS) {
+          a.delivered = true;
+          found.drops.push({ by: a.id, releasedAt: t, landedAt: -1.0, miss: -1.0, path: [], pkg: null });
+          say("Supplies released");
+          return true;
+        }
+      }
+      say("Not lined up: going around");
+      startRun(a, nav, navigator);
+      return true;
+    };
 
     for (const a of agents) {
       a.flight.hooks.before = (t, nav, navigator, events) => {
@@ -1690,11 +1945,12 @@
         a.navValid = true;
         if (!a.briefed) {
           a.briefed = true;
-          events.push({ t, kind: "team", text: a.plan.length ? `Launch plan: ${listTargets(a.plan)}` : "Launch plan: no targets, standing by" });
+          events.push({ t, kind: "team", text: a.plan.length ? `Launch plan: ${search ? "search " : ""}${list(a.plan)}` : `Launch plan: no ${search ? "strips" : "targets"}, standing by` });
         }
         let allDone = true;
         for (const d of a.done) allDone = allDone && !!d;
-        navigator.setStandBy(!allDone, a.home.z + (sep.verticalBuffer + 10.0) * a.id);
+        if (a.found) allDone = a.delivered;
+        navigator.setStandBy(!allDone, a.home.z + level * a.id);
         if (!available(a)) return;
 
         for (let j = 0; j < n; ++j) {
@@ -1709,10 +1965,12 @@
               : `Lost contact with ${who}: assuming it carries on with its plan` });
             p.silentLogged = silent;
           }
-          if (!silent && !p.available && !p.stoppedLogged && p.airborne) events.push({ t, kind: "team", text: `${who} has stopped working on targets` });
+          if (!silent && !p.available && !p.stoppedLogged && p.airborne) events.push({ t, kind: "team", text: `${who} ${search ? "has dropped out of the search" : "has stopped working on targets"}` });
           if (!silent) p.stoppedLogged = !p.available;
           p.active = p.available && !silent;
         }
+
+        if (search && searchStep(a, t, nav, navigator, events)) return;
 
         let changed = false;
         for (let i = 0; i < a.plan.length;) {
@@ -1731,7 +1989,7 @@
           }
           if (drop) { yielded.push(task); a.plan.splice(i, 1); changed = true; } else ++i;
         }
-        if (yielded.length) events.push({ t, kind: "team", text: `Leaving ${listTargets(yielded)} to a teammate who is closer` });
+        if (yielded.length) events.push({ t, kind: "team", text: `Leaving ${list(yielded)} to a teammate who is closer` });
 
         const orphans = [], stuck = [];
         for (let task = 0; task < nt; ++task) {
@@ -1777,14 +2035,18 @@
             }
             (silentOwner ? check : takeOver).push(task);
           }
-          if (takeOver.length) events.push({ t, kind: "team", text: `Taking over ${listTargets(takeOver)}` });
-          if (check.length) events.push({ t, kind: "team", text: `No word for too long from the teammate flying ${listTargets(check)}: going to check` });
+          if (takeOver.length) events.push({ t, kind: "team", text: `Taking over ${list(takeOver)}` });
+          if (check.length) events.push({ t, kind: "team", text: `No word for too long from the teammate flying ${list(check)}: going to check` });
           changed = true;
         }
         if (changed) {
-          const mine = { start: nav, home: a.home, plan: a.plan, id: a.id };
-          improveRoute(mine, tp);
-          a.plan = mine.plan;
+          if (search) {
+            a.plan = sweepOrder(a.plan, nav, tp);
+          } else {
+            const mine = { start: nav, home: a.home, plan: a.plan, id: a.id };
+            improveRoute(mine, tp);
+            a.plan = mine.plan;
+          }
           navigator.setRoute(route(a), { x: nav.x, y: nav.y, z: nav.z });
           a.lastIndex = 0;
         }
@@ -1796,6 +2058,7 @@
         for (let i = a.lastIndex; i < idx; ++i) {
           const task = wps[i].task;
           if (task < 0) continue;
+          if (i + 1 < wps.length && wps[i + 1].task === task) continue;  // the start of a strip
           a.done[task] = 1;
           a.plan = a.plan.filter((x) => x !== task);
           if (res.visitedAt[task] < 0.0) {
@@ -1894,6 +2157,7 @@
         const msgs = agents.map((a) => ({
           pos: { x: a.nav.x, y: a.nav.y, z: a.nav.z }, velE: a.nav.velE, velN: a.nav.velN, velU: a.nav.airspeed * Math.sin(a.nav.gamma),
           mode: a.flight.nav.mode, available: available(a), airborne: !a.flight.finished, plan: a.plan.slice(), done: a.done.slice(),
+          found: a.found, delivered: a.delivered, claims: a.claims, site: a.site,
         }));
         for (let from = 0; from < n; ++from) {
           const src = agents[from];
@@ -1912,6 +2176,9 @@
             const p = dst.peers[from];
             p.heard = t; p.lastRx = t; p.pos = msg.pos; p.velE = msg.velE; p.velN = msg.velN; p.velU = msg.velU;
             p.mode = msg.mode; p.available = msg.available; p.airborne = msg.airborne; p.plan = msg.plan.slice();
+            p.claims = msg.claims;
+            if (msg.found && !dst.found) { dst.found = true; dst.site = msg.site; }
+            if (msg.delivered) dst.delivered = true;
             setDue(p, t);
             for (let ti = 0; ti < msg.done.length; ++ti) if (msg.done[ti]) dst.done[ti] = 1;
           }
@@ -1922,6 +2189,22 @@
       for (const a of agents) {
         if (a.flight.finished) continue;
         if (a.flight.step()) any = true;
+      }
+
+      // Supply packages, in the real wind (with the gusts at the aircraft that dropped them).
+      for (const d of found.drops) {
+        const f = agents[d.by].flight.frame, w = { x: f.wind[0], y: f.wind[1], z: f.wind[2] };
+        if (!d.pkg) {
+          const s = f.state, horiz = s.airspeed * Math.cos(s.gamma);
+          d.pkg = { pos: { x: s.x, y: s.y, z: s.z }, age: 0.0,
+            vel: { x: horiz * Math.sin(s.heading) + w.x, y: horiz * Math.cos(s.heading) + w.y, z: s.airspeed * Math.sin(s.gamma) + w.z } };
+          d.path.push([t, d.pkg.pos]);
+        }
+        if (d.landedAt >= 0.0) continue;
+        any = true;
+        stepPackage(d.pkg, w, physicsDt);
+        if (d.pkg.pos.z <= GROUND_ALT) { d.landedAt = t + physicsDt; d.miss = dist2(d.pkg.pos, camTruth[0]); }
+        if (d.landedAt >= 0.0 || t + physicsDt >= d.path[d.path.length - 1][0] + 0.2) d.path.push([t + physicsDt, d.pkg.pos]);
       }
 
       if (control) {
@@ -1958,23 +2241,29 @@
       res.located = summarizeTracks(camCues, camTruth, pooled);
     }
     const allVisited = res.visited === nt;
-    const success = allVisited && results.every((r) => r.outcome !== "crashed" && r.outcome !== "timeLimit");
+    const drop = found.drops[0];
+    const complete = search ? !!drop && drop.landedAt >= 0.0 : allVisited;
+    const success = complete && results.every((r) => r.outcome !== "crashed" && r.outcome !== "timeLimit");
     let outcomeText;
-    if (allVisited) {
-      const sec = Math.round(res.allVisitedAt);
-      outcomeText = `All ${nt} targets visited by ${Math.floor(sec / 60)}:${sec % 60 < 10 ? "0" : ""}${sec % 60}`;
+    if (search) {
+      const who = search.subject === "campsite" ? "Campsite" : "Hiker";
+      outcomeText = found.foundAt < 0.0 ? `${who} not found: searched ${res.visited} of ${nt} strips`
+        : !complete ? `${who} found at ${clockText(found.foundAt)}, but no supplies delivered`
+        : `${who} found at ${clockText(found.foundAt)}, supplies landed ${Math.round(drop.miss)} m away at ${clockText(drop.landedAt)}`;
+    } else if (allVisited) {
+      outcomeText = `All ${nt} targets visited by ${clockText(res.allVisitedAt)}`;
     } else {
       outcomeText = `${res.visited} of ${nt} targets visited`;
     }
     const first = agents[0].flight;
-    return {
+    return Object.assign({
       format: "lettuce/replay@1",
       kind: "team",
       name: m.name,
       engine: "browser",
       config: replayConfig(m, first.controlDt, first.baseWind),
       result: {
-        complete: allVisited, success, outcome: allVisited ? "complete" : "incomplete", outcomeText,
+        complete, success, outcome: complete ? "complete" : "incomplete", outcomeText,
         time: r2(res.time), targets: nt, visited: res.visited, duplicates: res.duplicates, allVisitedAt: r2(res.allVisitedAt),
         minSeparation: r2(res.minSeparation), separationLosses: res.separationLosses,
         messagesSent: res.messagesSent, messagesDelivered: res.messagesDelivered, reallocations: res.reallocations,
@@ -1985,7 +2274,14 @@
       targets: res.visitedAt.map((v, i) => ({ visitedAt: r2(v), by: res.visitedBy[i] })),
       fields: REPLAY_FIELDS.concat(["target", "avoid", "heard"]),
       vehicles: agents.map((a, i) => ({ name: a.name, result: replayResult(results[i]), events: replayEvents(a.flight.events), frames: thin(a.rec.frames) })),
-    };
+    }, search ? {
+      search: {
+        subject: search.subject, foundAt: r2(found.foundAt), foundBy: found.foundBy, siteE: r2(found.site.x), siteN: r2(found.site.y),
+        strips: strips.map((s) => [r2(s.a.x), r2(s.a.y), r2(s.b.x), r2(s.b.y)]),
+        drops: found.drops.map((d) => ({ by: d.by, releasedAt: r2(d.releasedAt), landedAt: r2(d.landedAt), miss: r2(d.miss),
+          path: d.path.map(([pt, q]) => [r2(pt), r2(q.x), r2(q.y), r2(q.z)]) })),
+      },
+    } : {});
   }
 
   // The plans the team would agree at launch (for previewing in the planner).
@@ -2071,6 +2367,17 @@
       separation: { enabled: true, minDistance: 120, verticalBuffer: 30, lookahead: 30, turnDeg: 45 },
       reallocateAfter: 2,
     };
+    return normalizeMission(m);
+  }
+
+  // The search demo mission (mirrors MissionSpec::searchDemo).
+  function searchDemo(nVehicles = 1) {
+    const m = teamDemo(nVehicles);
+    m.name = "Search and supply drop";
+    m.search = { subject: "hiker", altitude: 250, dropAltitude: 60 };
+    m.wind = { speed: 5, fromDeg: 250 };
+    m.environment.gustSigma = 1;
+    m.waypoints = [[-600, 1200], [-300, 2700], [900, 2900], [1100, 1200]].map(([e, n]) => ({ e, n, alt: 100, speed: 30 }));
     return normalizeMission(m);
   }
 
@@ -2186,7 +2493,7 @@
     return { summary: s, gates, passed: gates.every((x) => x.pass) };
   }
 
-  const api = { attitudeQuat, cameraQuat, projectRaw, pixelRay, pointGimbal, projectToPixel, pixelToGround, cameraTruth, cameraFootprint, simulate, teamPlan, planTeam, improvePlans, countCrossings, dragForce, levelPower, simulateTeam: (m, o) => simulateTeam(normalizeMission(m), o), teamDemo, auctionTasks, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
+  const api = { attitudeQuat, cameraQuat, projectRaw, pixelRay, pointGimbal, projectToPixel, pixelToGround, cameraTruth, cameraFootprint, simulate, teamPlan, planTeam, improvePlans, countCrossings, dragForce, levelPower, simulateTeam: (m, o) => simulateTeam(normalizeMission(m), o), teamDemo, searchDemo, searchStrips, auctionTasks, disperse, mcRun, summarizeMonteCarlo, MC_FIELDS, DEFAULT_DISPERSIONS, DEFAULT_GATES, normalizeMission, windVector, wrapPi, geoToEnu, enuToGeo, DEFAULT_MISSION, FAULT_TYPES, MODE_NAMES, clone, Rng };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Lettuce = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -167,9 +167,9 @@ void writeTeamReplay(std::ostream& out, const MissionSpec& mission, const TeamRe
     out << "  \"name\": \"" << jsonEscape(mission.name) << "\",\n";
     writeConfig(out, mission);
     out << std::setprecision(2);
-    out << "  \"result\": {\"complete\": " << (r.allVisited() ? "true" : "false")
+    out << "  \"result\": {\"complete\": " << (r.complete() ? "true" : "false")
         << ", \"success\": " << (r.success() ? "true" : "false")
-        << ", \"outcome\": \"" << (r.allVisited() ? "complete" : "incomplete") << "\""
+        << ", \"outcome\": \"" << (r.complete() ? "complete" : "incomplete") << "\""
         << ", \"outcomeText\": \"" << jsonEscape(r.outcomeText()) << "\""
         << ", \"time\": " << r.time << ", \"targets\": " << r.targets << ", \"visited\": " << r.visited
         << ", \"duplicates\": " << r.duplicates << ", \"allVisitedAt\": " << r.allVisitedAt
@@ -184,6 +184,27 @@ void writeTeamReplay(std::ostream& out, const MissionSpec& mission, const TeamRe
         out << (i ? ", " : "") << "{\"visitedAt\": " << r.visitedAt[i] << ", \"by\": " << r.visitedBy[i] << "}";
     }
     out << "],\n";
+    if (r.searchSpec.enabled) {
+        const SearchResult& s = r.search;
+        out << "  \"search\": {\"subject\": \"" << r.searchSpec.subject << "\", \"foundAt\": " << s.foundAt
+            << ", \"foundBy\": " << s.foundBy << ", \"siteE\": " << s.site.x << ", \"siteN\": " << s.site.y << ", \"strips\": [";
+        for (std::size_t i = 0; i < s.strips.size(); ++i) {
+            const Strip& q = s.strips[i];
+            out << (i ? ", " : "") << "[" << q.a.x << ", " << q.a.y << ", " << q.b.x << ", " << q.b.y << "]";
+        }
+        out << "], \"drops\": [";
+        for (std::size_t i = 0; i < s.drops.size(); ++i) {
+            const SupplyDrop& d = s.drops[i];
+            out << (i ? ", " : "") << "{\"by\": " << d.by << ", \"releasedAt\": " << d.releasedAt << ", \"landedAt\": " << d.landedAt
+                << ", \"miss\": " << d.miss << ", \"path\": [";
+            for (std::size_t k = 0; k < d.path.size(); ++k) {
+                const Vec3& p = d.path[k].second;
+                out << (k ? ", " : "") << "[" << d.path[k].first << ", " << p.x << ", " << p.y << ", " << p.z << "]";
+            }
+            out << "]}";
+        }
+        out << "]},\n";
+    }
     out << "  \"fields\": [" << kFields << ", \"target\", \"avoid\", \"heard\"],\n";
     out << "  \"vehicles\": [\n";
     for (std::size_t v = 0; v < r.vehicles.size(); ++v) {

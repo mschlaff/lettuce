@@ -144,6 +144,13 @@ public:
         standByAlt_ = altitude;
     }
     bool standingBy() const { return standingBy_; }
+    // Search missions: circle this point (at its altitude) instead of flying the route.
+    void setOrbit(const Vec3& center, double speed) {
+        orbiting_ = true;
+        orbitCenter_ = center;
+        orbitSpeed_ = speed;
+    }
+    void clearOrbit() { orbiting_ = false; }
     double loiterRadius() const { return g_.loiterRadius; }
 
 private:
@@ -163,6 +170,9 @@ private:
     bool standBy_ = false;
     double standByAlt_ = 100.0;
     bool standingBy_ = false;
+    bool orbiting_ = false;
+    Vec3 orbitCenter_;
+    double orbitSpeed_ = 30.0;
     FlightMode mode_ = FlightMode::Mission;
     Outcome outcome_ = Outcome::Running;
     AutopilotTargets last_{};

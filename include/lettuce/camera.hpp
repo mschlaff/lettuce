@@ -88,6 +88,8 @@ struct Pixel {
     double u = 0.0, v = 0.0;
 };
 
+double focalPx(const CameraConfig& c);
+
 // Attitude quaternion, body (x forward, y left, z up) to world (ENU), from
 // compass heading, flight path angle (nose up positive) and bank (right wing
 // down positive).

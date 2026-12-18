@@ -35,6 +35,9 @@
 //              aircraft gives way; both do when head-on or less than 5 s
 //              apart, and a gliding aircraft (engine out) never has to.
 //
+// Search missions (search.hpp) use the same layer: the targets are the
+// strips to search, and one aircraft is a team of one.
+//
 // Everything is deterministic and mirrored in web/engine.js.
 
 #include <cstdint>
@@ -42,11 +45,14 @@
 #include <vector>
 
 #include "lettuce/mission.hpp"
+#include "lettuce/search.hpp"
 #include "lettuce/sim.hpp"
 
 namespace lettuce {
 
 struct TeamResult {
+    SearchSpec searchSpec;           // search missions only
+    SearchResult search;
     std::vector<std::string> names;
     std::vector<SimResult> vehicles;
     int targets = 0;
@@ -64,7 +70,9 @@ struct TeamResult {
     int reallocations = 0;           // targets taken over from another aircraft's share
 
     bool allVisited() const { return visited == targets; }
-    // Every target visited, and no aircraft crashed or ran out of time.
+    // Every target visited or, in a search, supplies delivered.
+    bool complete() const { return searchSpec.enabled ? search.delivered() : allVisited(); }
+    // Complete, and no aircraft crashed or ran out of time.
     bool success() const;
     std::string outcomeText() const;
 };

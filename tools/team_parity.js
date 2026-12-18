@@ -43,6 +43,8 @@ checks.push(["team result", keys.every((k) => js.result[k] === cpp.result[k]) &&
 checks.push(["targets", js.targets.every((t, i) => t.by === cpp.targets[i].by && Math.abs(t.visitedAt - cpp.targets[i].visitedAt) <= controlDt + 1e-6),
   js.targets.map((t) => t.by).join(",")]);
 
+if (cpp.search) checks.push(["search", JSON.stringify(js.search) === JSON.stringify(cpp.search), cpp.result.outcomeText]);
+
 cpp.vehicles.forEach((cv, v) => {
   const jv = js.vehicles[v];
   let maxPos = 0, maxEst = 0, flags = 0;

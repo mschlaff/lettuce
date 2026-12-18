@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "lettuce/json.hpp"
+#include "lettuce/search.hpp"
 
 namespace lettuce {
 
@@ -58,6 +59,20 @@ MissionSpec MissionSpec::teamDemo(int n) {
         v.start = {250.0 * i, 0.0, 100.0};
         v.headingDeg = 0.0;
         m.team.vehicles.push_back(v);
+    }
+    return m;
+}
+
+MissionSpec MissionSpec::searchDemo(int n) {
+    MissionSpec m = teamDemo(n);
+    m.name = "Search and supply drop";
+    m.search.enabled = true;
+    m.windSpeed = 5.0;
+    m.windFromDeg = 250.0;
+    m.sim.environment.gustSigma = 1.0;
+    m.waypoints.clear();
+    for (const Vec3& c : {Vec3{-600.0, 1200.0, 100.0}, Vec3{-300.0, 2700.0, 100.0}, Vec3{900.0, 2900.0, 100.0}, Vec3{1100.0, 1200.0, 100.0}}) {
+        m.waypoints.push_back({c, 30.0});
     }
     return m;
 }
@@ -265,6 +280,14 @@ MissionSpec parseMission(const std::string& text) {
         m.waypoints.back().vehicle = static_cast<int>(w.number("vehicle", 0.0));
     }
 
+    if (const JsonValue* sv = root.get("search"); sv && sv->type != JsonValue::Type::Null) {
+        require(sv->isObject(), "\"search\" must be an object");
+        m.search.enabled = true;
+        m.search.subject = sv->string("subject", m.search.subject);
+        m.search.altitude = sv->number("altitude", m.search.altitude);
+        m.search.dropAltitude = sv->number("dropAltitude", m.search.dropAltitude);
+    }
+
     if (const JsonValue* tv = root.get("team"); tv && tv->type != JsonValue::Type::Null) {
         require(tv->isObject(), "\"team\" must be an object");
         TeamSpec& t = m.team;
@@ -351,6 +374,23 @@ MissionSpec parseMission(const std::string& text) {
     require(f.glideSpeed >= p.minAirspeed, "glideSpeed is below minAirspeed");
     require(f.energyReserveS >= 0.0, "energyReserveS can't be negative");
     require(f.energyMargin >= 1.0, "energyMargin must be at least 1");
+    if (m.search.enabled) {
+        const SearchSpec& s = m.search;
+        require(s.subject == "hiker" || s.subject == "campsite", "search subject must be \"hiker\" or \"campsite\"");
+        require(s.altitude >= 100.0 && s.altitude <= 1000.0, "search altitude must be 100-1000 m");
+        require(s.dropAltitude >= 40.0 && s.dropAltitude <= 300.0, "search dropAltitude must be 40-300 m");
+        require(m.waypoints.size() >= 3, "a search area needs at least three corners");
+        double area = 0.0;
+        for (std::size_t i = 0; i < m.waypoints.size(); ++i) {
+            const Vec3 &a = m.waypoints[i].pos, &b = m.waypoints[(i + 1) % m.waypoints.size()].pos;
+            area += 0.5 * (a.x * b.y - b.x * a.y);
+        }
+        require(std::abs(area) >= 10000.0, "the search area is too small (under 1 hectare)");
+        require(cc.enabled, "a search needs the camera on");
+        require(cc.minDepressionDeg <= 35.0 && cc.maxRange >= 2.0 * s.altitude,
+                "the camera can't see the ground it searches: lower minDepressionDeg or raise maxRange");
+        require(searchStrips(m).size() <= 200, "the search area is too big for this altitude (over 200 strips)");
+    }
     return m;
 }
 
@@ -450,6 +490,10 @@ std::string missionToJson(const MissionSpec& m, int indent) {
         o << "}" << (i + 1 < m.waypoints.size() ? ",\n" : "\n");
     }
     o << i1 << "]";
+    if (m.search.enabled) {
+        o << ",\n" << i1 << "\"search\": {\"subject\": \"" << m.search.subject << "\", \"altitude\": " << m.search.altitude
+          << ", \"dropAltitude\": " << m.search.dropAltitude << "}";
+    }
     if (!m.team.vehicles.empty()) {
         const TeamSpec& t = m.team;
         o << ",\n" << i1 << "\"team\": {\"vehicles\": [";

@@ -58,6 +58,10 @@ int main(int argc, char** argv) {
             std::cerr << missionPath << ": " << e.what() << '\n';
             return 2;
         }
+        if (base.search.enabled) {
+            std::cerr << missionPath << ": Monte Carlo flies waypoint missions, not searches\n";
+            return 2;
+        }
     }
 
     if (single >= 0) {

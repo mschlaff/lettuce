@@ -12,9 +12,9 @@ namespace {
 // the lens, y left, z up): the rotation with columns (0,-1,0), (0,0,-1), (1,0,0).
 constexpr Quat kOpticalToGimbal{0.5, -0.5, 0.5, -0.5};
 
-double focalPx(const CameraConfig& c) { return 0.5 * c.widthPx / std::tan(deg2rad(c.hfovDeg) / 2.0); }
-
 }  // namespace
+
+double focalPx(const CameraConfig& c) { return 0.5 * c.widthPx / std::tan(deg2rad(c.hfovDeg) / 2.0); }
 
 Quat attitudeQuat(double heading, double gamma, double bank) {
     // ENU yaw is counter-clockwise from East: yaw = pi/2 - compass heading.

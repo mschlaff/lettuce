@@ -144,6 +144,13 @@ AutopilotTargets Navigator::update(const NavState& nav, const Health& h, double 
 
     switch (mode_) {
         case FlightMode::Mission: {
+            if (orbiting_) {
+                tg.heading = guidance::followOrbit(orbitCenter_, g_.loiterRadius, p);
+                tg.useCourse = true;
+                tg.altitude = orbitCenter_.z;
+                tg.airspeed = orbitSpeed_;
+                break;
+            }
             // Advance past any waypoints already reached.
             while (index_ < wps_.size()) {
                 const Vec3& b = wps_[index_].pos;

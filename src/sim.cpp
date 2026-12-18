@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "lettuce/search.hpp"
 
 namespace lettuce {
 
@@ -97,6 +98,10 @@ Vec3 Simulation::aimPoint(int target) const {
 
 // Once per camera frame: the target being flown to, or -1.
 void Simulation::chooseAim() {
+    if (spotSize_ > 0.0) {
+        lastAim_ = searchAim_;
+        return;
+    }
     int aim = -1;
     const std::size_t wi = nav_.currentIndex();
     if (nav_.mode() == FlightMode::Mission && wi < nav_.waypoints().size()) {
@@ -215,7 +220,9 @@ int Simulation::detectTargets(const NavState& nav) {
     for (std::size_t i = 0; i < truth_.size(); ++i) {
         Pixel px;
         if (!projectToPixel(cc, s.pos, camTrue, truth_[i], px)) continue;
-        if ((truth_[i] - s.pos).norm() > cc.maxRange) continue;
+        const double range = (truth_[i] - s.pos).norm();
+        if (range > cc.maxRange) continue;
+        if (spotSize_ > 0.0 && cameraRng_.uniform() >= spotChance(spotSize_ * focalPx(cc) / range)) continue;
         const double du = cameraRng_.gaussian();
         const double dv = cameraRng_.gaussian();
         px.u += cc.pixelSigma * du;

@@ -63,6 +63,26 @@ for args in "${team_scenarios[@]}"; do
   "$BIN" --mission "$DIR/t$i.json" --replay "$DIR/tr$i.json" > /dev/null || [ $? -eq 2 ]
   node "$(dirname "$0")/team_parity.js" "$DIR/t$i.json" "$DIR/tr$i.json" || failed=$((failed + 1))
 done
+# Search and supply drop. These also check that it works: a run that doesn't
+# get supplies to the hiker exits non-zero and fails the suite. The last two
+# lose the aircraft that found them, or one that is still searching.
+search_scenarios=(
+  "--search 1"
+  "--search 3 --seed 4 --wind 0 0"
+  "--search 3 --on 1 --fault engineOut 200 0"
+  "--search 4 --drop 0.5 --on 2 --fault engineOut 60 0"
+)
+for args in "${search_scenarios[@]}"; do
+  i=$((i + 1))
+  # shellcheck disable=SC2086
+  "$BIN" $args --dump-mission > "$DIR/t$i.json"
+  if ! "$BIN" --mission "$DIR/t$i.json" --replay "$DIR/tr$i.json" > "$DIR/out.txt"; then
+    cat "$DIR/out.txt"
+    echo "  FAIL  no supplies delivered: $args"
+    failed=$((failed + 1))
+  fi
+  node "$(dirname "$0")/team_parity.js" "$DIR/t$i.json" "$DIR/tr$i.json" || failed=$((failed + 1))
+done
 i=$((i + 1))
 "$BIN" --mission "$(dirname "$0")/../examples/crowded-team.json" --replay "$DIR/crowd.json" > /dev/null || [ $? -eq 2 ]
 node "$(dirname "$0")/team_parity.js" "$(dirname "$0")/../examples/crowded-team.json" "$DIR/crowd.json" || failed=$((failed + 1))
@@ -78,4 +98,4 @@ if [ "$failed" -ne 0 ]; then
   echo "$failed scenario(s) differ between the C++ and browser engines"
   exit 1
 fi
-echo "All $((i + 1)) scenarios match between the C++ and browser engines"
+echo "All $((i + 3)) scenarios match between the C++ and browser engines"

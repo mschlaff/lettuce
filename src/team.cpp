@@ -18,6 +18,21 @@ double dist2(const Vec3& a, const Vec3& b) {
 
 std::string targetName(int task) { return "T" + std::to_string(task + 1); }
 
+// "strips 1, 3 and 2"
+std::string listStrips(const std::vector<int>& tasks) {
+    std::string s = tasks.size() == 1 ? "strip " : "strips ";
+    for (std::size_t i = 0; i < tasks.size(); ++i) {
+        if (i) s += i + 1 == tasks.size() ? " and " : ", ";
+        s += std::to_string(tasks[i] + 1);
+    }
+    return s;
+}
+
+std::string clock(double t) {
+    const long s = std::lround(t);
+    return std::to_string(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + std::to_string(s % 60);
+}
+
 std::string listTargets(const std::vector<int>& tasks) {
     std::string s;
     for (std::size_t i = 0; i < tasks.size(); ++i) {
@@ -44,6 +59,7 @@ struct Peer {
     double planDue = 0.0;
     bool active = true;      // heard recently and still working on targets (can bid in auctions)
     bool silentLogged = false, stoppedLogged = false;
+    bool claims = false;     // search: it is making the supply drop
 };
 
 // A teammate that goes quiet because it may have flown out of radio range is
@@ -65,12 +81,14 @@ struct Message {
     bool airborne = true;
     std::vector<int> plan;
     std::vector<char> done;
+    bool found = false, delivered = false, claims = false;  // search
+    Vec3 site;
 };
 
 }  // namespace
 
 bool TeamResult::success() const {
-    if (!allVisited()) return false;
+    if (!complete()) return false;
     for (const SimResult& r : vehicles) {
         if (r.outcome == Outcome::Crashed || r.outcome == Outcome::TimeLimit) return false;
     }
@@ -78,11 +96,17 @@ bool TeamResult::success() const {
 }
 
 std::string TeamResult::outcomeText() const {
-    if (allVisited()) {
-        const long s = std::lround(allVisitedAt);
-        return "All " + std::to_string(targets) + " targets visited by " + std::to_string(s / 60) + ":" +
-               (s % 60 < 10 ? "0" : "") + std::to_string(s % 60);
+    if (searchSpec.enabled) {
+        const std::string who = searchSpec.subject == "campsite" ? "Campsite" : "Hiker";
+        if (search.foundAt < 0.0) {
+            return who + " not found: searched " + std::to_string(visited) + " of " + std::to_string(targets) + " strips";
+        }
+        const std::string found = who + " found at " + clock(search.foundAt);
+        if (!search.delivered()) return found + ", but no supplies delivered";
+        const SupplyDrop& d = search.drops.front();
+        return found + ", supplies landed " + std::to_string(std::lround(d.miss)) + " m away at " + clock(d.landedAt);
     }
+    if (allVisited()) return "All " + std::to_string(targets) + " targets visited by " + clock(allVisitedAt);
     return std::to_string(visited) + " of " + std::to_string(targets) + " targets visited";
 }
 
@@ -219,6 +243,21 @@ void improveRoute(Bidder& b, const std::vector<Vec3>& tp) {
             }
         }
     }
+}
+
+// Order to fly search strips in: every other one going away, the rest coming
+// back, so each turn is two strips wide. Neighbouring strips are closer
+// together than the aircraft can turn.
+std::vector<int> sweepOrder(std::vector<int> plan, const Vec3& from, const std::vector<Vec3>& tp) {
+    std::sort(plan.begin(), plan.end());
+    if (plan.empty()) return plan;
+    if (dist2(from, tp[static_cast<std::size_t>(plan.back())]) < dist2(from, tp[static_cast<std::size_t>(plan.front())])) {
+        std::reverse(plan.begin(), plan.end());
+    }
+    std::vector<int> out, back;
+    for (std::size_t i = 0; i < plan.size(); ++i) (i % 2 ? back : out).push_back(plan[i]);
+    out.insert(out.end(), back.rbegin(), back.rend());
+    return out;
 }
 
 void improvePlans(std::vector<Bidder>& bs, const std::vector<Vec3>& tp, const std::vector<int>& pins) {
@@ -433,6 +472,17 @@ struct Agent {
 
     bool briefed = false;
 
+    // Search missions.
+    enum class Job { Sweep, Confirm, Drop };
+    Job job = Job::Sweep;
+    bool found = false, delivered = false;  // what it knows, first hand or by radio
+    bool claims = false;                    // it is the one making the drop
+    bool stoodDown = false;                 // it has stopped searching
+    Vec3 site;
+    double circled = 0.0, lastBearing = 0.0;  // rad, around the spot
+    Vec3 wind;                                // estimated, averaged
+    Vec3 runFrom, runTo;                      // the supply run
+
     bool available() const {
         if (sim.finished()) return false;
         const FlightMode m = sim.navigator().mode();
@@ -442,7 +492,11 @@ struct Agent {
 
 }  // namespace
 
-TeamSimulation::TeamSimulation(const MissionSpec& m) : spec_(m), observers_(m.team.vehicles.size()) {}
+TeamSimulation::TeamSimulation(const MissionSpec& m) : spec_(m) {
+    // A search can be flown by one aircraft: a team of one.
+    if (spec_.team.vehicles.empty()) spec_.team.vehicles.push_back({"UAV-1", m.startPos, m.startHeadingDeg, m.startSpeed});
+    observers_.resize(spec_.team.vehicles.size());
+}
 
 void TeamSimulation::setObserver(std::size_t vehicle, FrameObserver obs) {
     if (vehicle < observers_.size()) observers_[vehicle] = std::move(obs);
@@ -452,21 +506,33 @@ TeamResult TeamSimulation::run() {
     const MissionSpec& m = spec_;
     const TeamSpec& team = m.team;
     const int n = static_cast<int>(team.vehicles.size());
-    const int nt = static_cast<int>(m.waypoints.size());
+    const bool search = m.search.enabled;
+    const std::vector<Strip> strips = search ? searchStrips(m) : std::vector<Strip>{};
+    const int nt = static_cast<int>(search ? strips.size() : m.waypoints.size());
+    const std::string subject = m.search.subject;
     const CommsConfig& cc = team.comms;
     const SeparationConfig& sep = team.separation;
 
     std::vector<Vec3> tp;
     std::vector<int> pins;   // aircraft index each target is assigned to, or -1
-    for (const Waypoint& w : m.waypoints) {
-        tp.push_back(w.pos);
-        pins.push_back(w.vehicle - 1);
+    if (search) {
+        for (const Strip& s : strips) tp.push_back(s.mid);
+    } else {
+        for (const Waypoint& w : m.waypoints) {
+            tp.push_back(w.pos);
+            pins.push_back(w.vehicle - 1);
+        }
     }
+    auto list = [search](const std::vector<int>& tasks) { return search ? listStrips(tasks) : listTargets(tasks); };
 
     TeamResult res;
     res.targets = nt;
+    res.searchSpec = m.search;
+    res.search.strips = strips;
     res.visitedAt.assign(static_cast<std::size_t>(nt), -1.0);
     res.visitedBy.assign(static_cast<std::size_t>(nt), -1);
+
+    const double cruise = m.aircraft.cruiseSpeed;
 
     // One full flight stack per aircraft.
     std::vector<Agent> agents;
@@ -492,13 +558,39 @@ TeamResult TeamSimulation::run() {
         a.peers.resize(static_cast<std::size_t>(n));
     }
 
+    // Heights that keep aircraft apart. A search brings everyone home at once, so stack them.
+    const double level = sep.verticalBuffer + 10.0;
+    auto searchAlt = [&](const Agent& a) { return m.search.altitude + level * (a.id % 3); };  // neighbours differ
+    auto homeward = [&](const Agent& a) { return search ? a.home + Vec3{0.0, 0.0, level * a.id} : a.home; };
     auto route = [&](const Agent& a) {
         std::vector<Waypoint> wps;
+        // Strips: in at the nearer end, out at the other. One already under
+        // way is finished from here.
+        Vec3 at = a.navValid ? a.nav.pos : a.home;
+        const std::vector<Waypoint>& now = a.sim.navigator().waypoints();
+        const std::size_t i = a.sim.navigator().currentIndex();
+        const int underWay = search && i > 0 && i < now.size() && now[i].task >= 0 && now[i - 1].task == now[i].task ? now[i].task : -1;
+        if (underWay >= 0 && contains(a.plan, underWay)) {
+            wps.push_back(now[i]);
+            at = now[i].pos;
+        }
         for (int t : a.plan) {
+            if (search) {
+                if (t == underWay) continue;
+                const Strip& s = strips[static_cast<std::size_t>(t)];
+                const bool fromA = dist2(at, s.a) <= dist2(at, s.b);
+                const std::string name = "strip " + std::to_string(t + 1);
+                Vec3 in = fromA ? s.a : s.b, end = fromA ? s.b : s.a;
+                in.z = end.z = searchAlt(a);
+                wps.emplace_back(in, cruise, "start of " + name, t);
+                wps.emplace_back(end, cruise, "end of " + name, t);
+                at = wps.back().pos;
+                continue;
+            }
             const Waypoint& w = m.waypoints[static_cast<std::size_t>(t)];
             wps.emplace_back(w.pos, w.airspeed, targetName(t), t);
         }
-        wps.emplace_back(a.home, a.homeSpeed, "launch point", -1);
+        wps.emplace_back(homeward(a), a.homeSpeed, "launch point", -1);
         return wps;
     };
     auto arrival = [&](const Vec3& from, const std::vector<int>& plan, int task) {
@@ -511,7 +603,6 @@ TeamResult TeamSimulation::run() {
         }
         return d;
     };
-    const double cruise = m.aircraft.cruiseSpeed;
     auto setDue = [&](Peer& p, double t) {
         const double planLen = p.plan.empty() ? 0.0 : arrival(p.pos, p.plan, p.plan.back());
         p.planDue = t + kOverdueFactor * planLen / cruise + kOverdueGraceS;
@@ -535,9 +626,21 @@ TeamResult TeamSimulation::run() {
     {
         std::vector<Bidder> bidders;
         for (const Agent& a : agents) bidders.push_back({a.home, a.home, {}, a.id});
-        std::vector<int> all;
-        for (int t = 0; t < nt; ++t) all.push_back(t);
-        planTeam(bidders, tp, pins);
+        if (search) {
+            // Neighbouring blocks of strips, in the order the aircraft launch across them.
+            std::vector<std::size_t> order(bidders.size());
+            for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+            const Vec3 across = strips.back().mid - strips.front().mid;
+            auto along = [&](std::size_t k) { return bidders[k].home.x * across.x + bidders[k].home.y * across.y; };
+            std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return along(x) < along(y); });
+            for (int k = 0; k < n; ++k) {
+                Bidder& b = bidders[order[static_cast<std::size_t>(k)]];
+                for (int t = k * nt / n; t < (k + 1) * nt / n; ++t) b.plan.push_back(t);
+                b.plan = sweepOrder(b.plan, b.home, tp);
+            }
+        } else {
+            planTeam(bidders, tp, pins);
+        }
         for (Agent& a : agents) a.plan = bidders[static_cast<std::size_t>(a.id)].plan;
         for (Agent& a : agents) {
             for (const Agent& b : agents) {
@@ -552,6 +655,115 @@ TeamResult TeamSimulation::run() {
         }
     }
 
+    // Search missions: break off to circle a possible sighting, make the
+    // supply drop, or stand down. False: carry on searching strips.
+    auto startRun = [&](Agent& a, const NavState& nav, Navigator& navigator) {
+        // Into the wind, so the package only drifts back along the run.
+        const double wind = std::sqrt(a.wind.x * a.wind.x + a.wind.y * a.wind.y);
+        const double chi = wind >= 1.0 ? std::atan2(-a.wind.x, -a.wind.y)
+                                       : std::atan2(a.site.x - nav.pos.x, a.site.y - nav.pos.y);
+        const Vec3 u{std::sin(chi), std::cos(chi), 0.0};
+        const Vec3 over{a.site.x, a.site.y, m.search.dropAltitude};
+        a.runFrom = over - u * kDropRunIn;
+        a.runTo = over + u * kDropRunOut;
+        a.job = Agent::Job::Drop;
+        navigator.clearOrbit();
+        navigator.setRoute({{a.runFrom, cruise, "start of the supply run"}, {a.runTo, cruise, "end of the supply run"},
+                            {homeward(a), a.homeSpeed, "launch point"}}, nav.pos);
+        a.lastIndex = 0;
+        a.sim.lookAhead();
+    };
+    auto standDown = [&](Agent& a, const NavState& nav, Navigator& navigator) {
+        a.claims = false;
+        a.stoodDown = true;
+        a.plan.clear();
+        navigator.clearOrbit();
+        navigator.setRoute(route(a), nav.pos);
+        a.lastIndex = 0;
+        a.sim.lookAhead();
+    };
+    auto searchStep = [&](Agent& a, double t, const NavState& nav, Navigator& navigator, std::vector<SimEvent>& events) {
+        const double k = t > 0.0 ? m.sim.physicsDt * m.sim.controlDivider / kWindAverageTau : 1.0;
+        a.wind = a.wind + (Vec3{nav.windE, nav.windN, 0.0} - a.wind) * k;
+        if (!a.found) {
+            const TargetTrack& tr = a.sim.cameraTracks()[0];
+            // With no strips left to search, go back and check even a single glimpse.
+            if (tr.sightings < (a.plan.empty() ? 1 : kSpotSightings)) return false;
+            const Vec3 spot{tr.e(), tr.n(), searchAlt(a)};
+            const double bearing = std::atan2(nav.pos.x - spot.x, nav.pos.y - spot.y);
+            if (a.job != Agent::Job::Confirm) {
+                a.job = Agent::Job::Confirm;
+                a.circled = 0.0;
+                a.sim.lookAt(spot);
+                events.push_back({t, "search", "Possible " + subject + " spotted: circling to confirm"});
+            } else if (dist2(nav.pos, spot) < 1.5 * m.guidance.loiterRadius) {
+                a.circled += wrapPi(bearing - a.lastBearing);
+            }
+            a.lastBearing = bearing;
+            navigator.setOrbit(spot, cruise);
+            if (a.circled < 2.0 * kPi) return true;
+            a.found = a.claims = true;
+            a.site = spot;
+            events.push_back({t, "search", (subject == "campsite" ? "Campsite" : "Hiker") + std::string(" confirmed: starting the supply run")});
+            if (res.search.foundAt < 0.0) {
+                res.search.foundAt = t;
+                res.search.foundBy = a.id;
+                res.search.site = spot;
+            }
+            startRun(a, nav, navigator);
+            return true;
+        }
+        if (a.delivered) {
+            if (!a.stoodDown) standDown(a, nav, navigator);
+            return true;
+        }
+        // Who makes the drop: whoever claims it (the lowest number if two do),
+        // or if nobody does any more, the nearest aircraft still working.
+        bool other = false, nearest = true;
+        const double mine = dist2(nav.pos, a.site);
+        for (int j = 0; j < n; ++j) {
+            const Peer& p = a.peers[static_cast<std::size_t>(j)];
+            if (j == a.id || !p.active) continue;
+            if (p.claims && (!a.claims || j < a.id)) other = true;
+            const double theirs = dist2(predicted(p, t), a.site);
+            if (theirs < mine || (theirs == mine && j < a.id)) nearest = false;
+        }
+        if (!a.claims && !other && nearest) {
+            a.claims = true;
+            a.stoodDown = false;
+            events.push_back({t, "search", "Taking over the supply drop"});
+            startRun(a, nav, navigator);
+        } else if (other && !a.stoodDown) {
+            events.push_back({t, "search", "A teammate has found the " + subject + ": search over"});
+            standDown(a, nav, navigator);
+        }
+        if (!a.claims || navigator.mode() != FlightMode::Mission || navigator.currentIndex() == 0) return true;
+
+        // On the run: let go when the predicted landing draws level with them.
+        if (navigator.currentIndex() == 1) {
+            a.sim.lookAt(a.site);
+            const Vec3 vel{nav.velE, nav.velN, nav.airspeed * std::sin(nav.gamma)};
+            const double ue = (a.runTo.x - a.runFrom.x) / (kDropRunIn + kDropRunOut);
+            const double un = (a.runTo.y - a.runFrom.y) / (kDropRunIn + kDropRunOut);
+            // Into the wind it always falls less than this far ahead: no need to work it out sooner.
+            if ((nav.pos.x - a.site.x) * ue + (nav.pos.y - a.site.y) * un < -200.0) return true;
+            const Vec3 off = predictLanding(nav.pos, vel, a.wind, m.sim.camera.groundAlt) - a.site;
+            if (off.x * ue + off.y * un < 0.0) return true;
+            if (std::abs(off.x * un - off.y * ue) <= kMaxDropMiss) {
+                a.delivered = true;
+                SupplyDrop d;
+                d.by = a.id;
+                d.releasedAt = t;
+                res.search.drops.push_back(d);
+                events.push_back({t, "search", "Supplies released"});
+                return true;
+            }
+        }
+        events.push_back({t, "search", "Not lined up: going around"});
+        startRun(a, nav, navigator);
+        return true;
+    };
+
     for (Agent& ag : agents) {
         Agent* a = &ag;
         ControlHooks hooks;
@@ -562,13 +774,14 @@ TeamResult TeamSimulation::run() {
             a->navValid = true;
             if (!a->briefed) {
                 a->briefed = true;
-                events.push_back({t, "team", a->plan.empty() ? "Launch plan: no targets, standing by"
-                                                             : "Launch plan: " + listTargets(a->plan)});
+                events.push_back({t, "team", a->plan.empty() ? search ? "Launch plan: no strips, standing by" : "Launch plan: no targets, standing by"
+                                                             : "Launch plan: " + std::string(search ? "search " : "") + list(a->plan)});
             }
             bool allDone = true;
             for (char d : a->done) allDone = allDone && d;
+            if (a->found) allDone = a->delivered;
             // A holding stack: each aircraft circles at its own altitude.
-            navigator.setStandBy(!allDone, a->home.z + (sep.verticalBuffer + 10.0) * a->id);
+            navigator.setStandBy(!allDone, a->home.z + level * a->id);
             if (!a->available()) return;
 
             // Teammates: in contact, and still working on targets?
@@ -585,11 +798,13 @@ TeamResult TeamSimulation::run() {
                     p.silentLogged = silent;
                 }
                 if (!silent && !p.available && !p.stoppedLogged && p.airborne) {
-                    events.push_back({t, "team", who + " has stopped working on targets"});
+                    events.push_back({t, "team", who + (search ? " has dropped out of the search" : " has stopped working on targets")});
                 }
                 if (!silent) p.stoppedLogged = !p.available;
                 p.active = p.available && !silent;
             }
+
+            if (search && searchStep(*a, t, nav, navigator, events)) return;
 
             bool changed = false;
             // Drop targets known to be done.
@@ -621,7 +836,7 @@ TeamResult TeamSimulation::run() {
                     ++i;
                 }
             }
-            if (!yielded.empty()) events.push_back({t, "team", "Leaving " + listTargets(yielded) + " to a teammate who is closer"});
+            if (!yielded.empty()) events.push_back({t, "team", "Leaving " + list(yielded) + " to a teammate who is closer"});
 
             // Targets nobody is covering get re-auctioned after a short grace period.
             std::vector<int> orphans, stuck;
@@ -680,18 +895,22 @@ TeamResult TeamSimulation::run() {
                     }
                     (silentOwner ? check : takeOver).push_back(task);
                 }
-                if (!takeOver.empty()) events.push_back({t, "team", "Taking over " + listTargets(takeOver)});
+                if (!takeOver.empty()) events.push_back({t, "team", "Taking over " + list(takeOver)});
                 if (!check.empty()) {
-                    events.push_back({t, "team", "No word for too long from the teammate flying " + listTargets(check) + ": going to check"});
+                    events.push_back({t, "team", "No word for too long from the teammate flying " + list(check) + ": going to check"});
                 }
                 changed = true;
             }
 
             if (changed) {
                 // Re-order our own route (other aircraft re-order theirs).
-                Bidder mine{nav.pos, a->home, a->plan};
-                improveRoute(mine, tp);
-                a->plan = mine.plan;
+                if (search) {
+                    a->plan = sweepOrder(a->plan, nav.pos, tp);
+                } else {
+                    Bidder mine{nav.pos, a->home, a->plan};
+                    improveRoute(mine, tp);
+                    a->plan = mine.plan;
+                }
                 navigator.setRoute(route(*a), nav.pos);
                 a->lastIndex = 0;
             }
@@ -705,6 +924,7 @@ TeamResult TeamSimulation::run() {
             for (std::size_t i = a->lastIndex; i < idx; ++i) {
                 const int task = wps[i].task;
                 if (task < 0) continue;
+                if (i + 1 < wps.size() && wps[i + 1].task == task) continue;  // the start of a strip
                 const std::size_t ti = static_cast<std::size_t>(task);
                 a->done[ti] = 1;
                 a->plan.erase(std::remove(a->plan.begin(), a->plan.end(), task), a->plan.end());
@@ -823,9 +1043,11 @@ TeamResult TeamSimulation::run() {
     // where they are (one draw for the whole team).
     std::vector<Vec3> cues;
     for (const Waypoint& w : m.waypoints) cues.push_back(w.pos);
-    const std::vector<Vec3> truth = cameraTruth(cues, m.sim.camera, m.sim.sensors.seed);
+    std::vector<Vec3> truth = cameraTruth(cues, m.sim.camera, m.sim.sensors.seed);
+    if (search) cues = truth = {searchTruth(m)};
     for (Agent& a : agents) {
-        a.sim.setCameraTargets(cues, truth);
+        if (search) a.sim.setSearchTarget(truth[0], subjectSize(subject));
+        else a.sim.setCameraTargets(cues, truth);
         a.sim.begin();
         a.sim.navigator().setRoute(route(a), a.home);
     }
@@ -836,6 +1058,7 @@ TeamResult TeamSimulation::run() {
     const long msgDiv = std::max(1L, std::lround(controlHz / cc.rateHz));
     Rng radio(m.sim.sensors.seed ^ 0xC0A11E5u);
     std::vector<char> inside(static_cast<std::size_t>(n * n), 0);
+    std::vector<Package> packages;  // one per drop
 
     for (long step = 0;; ++step) {
         const double t = static_cast<double>(step) * physicsDt;
@@ -856,6 +1079,10 @@ TeamResult TeamSimulation::run() {
                 msg.airborne = !a.sim.finished();
                 msg.plan = a.plan;
                 msg.done = a.done;
+                msg.found = a.found;
+                msg.delivered = a.delivered;
+                msg.claims = a.claims;
+                msg.site = a.site;
             }
             for (int from = 0; from < n; ++from) {
                 const Agent& src = agents[static_cast<std::size_t>(from)];
@@ -883,6 +1110,12 @@ TeamResult TeamSimulation::run() {
                     p.available = msg.available;
                     p.airborne = msg.airborne;
                     p.plan = msg.plan;
+                    p.claims = msg.claims;
+                    if (msg.found && !dst.found) {
+                        dst.found = true;
+                        dst.site = msg.site;
+                    }
+                    if (msg.delivered) dst.delivered = true;
                     setDue(p, t);
                     for (std::size_t ti = 0; ti < msg.done.size(); ++ti) {
                         if (msg.done[ti]) dst.done[ti] = 1;
@@ -895,6 +1128,28 @@ TeamResult TeamSimulation::run() {
         for (Agent& a : agents) {
             if (a.sim.finished()) continue;
             if (a.sim.step()) any = true;
+        }
+
+        // Supply packages, in the real wind (with the gusts at the aircraft that dropped them).
+        for (std::size_t i = 0; i < res.search.drops.size(); ++i) {
+            SupplyDrop& d = res.search.drops[i];
+            const Frame& f = agents[static_cast<std::size_t>(d.by)].sim.lastFrame();
+            if (i == packages.size()) {
+                const AircraftState& s = f.state;
+                const double horiz = s.airspeed * std::cos(s.gamma);
+                packages.push_back({s.pos, Vec3{horiz * std::sin(s.heading), horiz * std::cos(s.heading), s.airspeed * std::sin(s.gamma)} + f.wind});
+                d.path.push_back({t, s.pos});
+            }
+            if (d.landedAt >= 0.0) continue;
+            any = true;
+            Package& p = packages[i];
+            p.step(f.wind, physicsDt);
+            if (p.pos.z <= m.sim.camera.groundAlt) {
+                d.landedAt = t + physicsDt;
+                d.landed = p.pos;
+                d.miss = dist2(p.pos, truth[0]);
+            }
+            if (d.landedAt >= 0.0 || t + physicsDt >= d.path.back().first + 0.2) d.path.push_back({t + physicsDt, p.pos});
         }
 
         // Separation, measured on the truth.

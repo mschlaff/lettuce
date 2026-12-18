@@ -147,6 +147,17 @@ public:
         truth_ = std::move(truth);
         cameraTargetsSet_ = true;
     }
+    // Search missions: one target of this size (m) that has to be spotted, and
+    // the camera only turns to it once told to. See search.hpp.
+    void setSearchTarget(const Vec3& truth, double size) {
+        setCameraTargets({truth}, {truth});
+        spotSize_ = size;
+    }
+    void lookAt(const Vec3& where) {
+        cues_[0] = where;
+        searchAim_ = 0;
+    }
+    void lookAhead() { searchAim_ = -1; }
     const std::vector<TargetTrack>& cameraTracks() const { return tracks_; }
     const std::vector<Vec3>& cameraCues() const { return cues_; }
     const std::vector<Vec3>& cameraTruthTargets() const { return truth_; }
@@ -206,6 +217,8 @@ private:
     Rng cameraRng_;
     long cameraEvery_ = 1;
     int lastAim_ = -1;
+    double spotSize_ = 0.0;           // m; 0: targets are always seen (not a search)
+    int searchAim_ = -1;
     double gimbalPan_ = 0.0, gimbalTilt_ = 0.0, gimbalRoll_ = 0.0;   // true gimbal angles
     // Gimbal stabilization: see camera.hpp.
     bool gimbalReady_ = false;

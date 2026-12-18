@@ -34,6 +34,8 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 | Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:18 |
 | **Camera target localization**: 4 targets, really 32 m on average from where they were reported | each located to 3.3 m on average (0.9 m with a calibrated compass) from 50 to 70 sightings |
 | Team of 3, **camera sightings pooled** across aircraft | all 8 targets located, 3.1 m on average |
+| **Search and supply drop**: a lost hiker somewhere in 2.3 km², 5 m/s wind, light gusts (200 hiding places) | 1 aircraft: supplies delivered in 98.5% of flights, typically 10 min after launch. 3 aircraft: 98.5%, typically 5 min. They land 9 m away (median) |
+| Same search, **the finder's engine fails** before it can drop | a teammate takes over the drop; supplies land 12 m away |
 | **Four-way crossing**: 4 aircraft meet in the middle | each aircraft assigned the target across from it: closest approach 186 m with traffic avoidance, **12 m** without |
 
 The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise and every dropped radio message.
@@ -42,8 +44,8 @@ The browser and C++ engines produce identical flights for all of these, to 0.000
 
 **[Open the live demo](https://mschlaff.github.io/lettuce/)**. The console has three modes, switched in the top-left:
 
-- **Replay** plays back a recorded flight: a map, live readouts and a timeline you can scrub, at 1× up to 500×. Long flights start at a faster speed, so a two-hour flight plays in about a minute. The demo page includes ten flights from the table above: the single-aircraft scenarios, two team flights and the 200 km flight (pick them from the flight menu).
-- **Plan mission** lets you build your own: click waypoints onto the map or type in their positions, set wind, gusts and failures, and press **Run simulation**. Set **Team** to 2–6 aircraft to fly the waypoints as shared targets. The flight runs in your browser in well under a second and opens in Replay.
+- **Replay** plays back a recorded flight: a map, live readouts and a timeline you can scrub, at 1× up to 500×. Long flights start at a faster speed, so a two-hour flight plays in about a minute. The demo page includes twelve flights from the table above: two searches, the single-aircraft scenarios, two team flights and the 200 km flight (pick them from the flight menu).
+- **Plan mission** lets you build your own: click waypoints onto the map or type in their positions, set wind, gusts and failures, and press **Run simulation**. Set **Team** to 2–6 aircraft to fly the waypoints as shared targets. Set **Mission type** to find a lost hiker or campsite, and the waypoints become the corners of the area to search. The flight runs in your browser in well under a second and opens in Replay.
 - **Monte Carlo** shows a 300-run batch from the C++ harness: which runs passed, how they spread out, and the worst ones. Click any run to replay it exactly, or fly a new batch on your planned mission.
 
 New to it? **[Reading the console](#reading-the-console)** walks through every part of the screen.
@@ -465,7 +467,7 @@ In a team, every aircraft's sightings of a target are pooled.
 
 Flying the survey box with the default sensors, the four targets were reported 20 to 53 m from where they really were, and were each located to **1.1 to 7.0 m**. The worst is the first target: it's found before the aircraft has made a turn, and the EKF can only tell a compass bias from the wind in turns (see *Navigation*). The 3° bias it hasn't learned yet rotates every line of sight on the way in. With an unbiased compass, the same flight locates all four to within 1.5 m.
 
-The round trip from pixel to ground and back is exact to 10⁻¹² px for any attitude and gimbal angle (a test checks 2,000 random poses), and with perfect navigation every target is located to within 0.2 m. So the error you see is the navigation's error, which is the point: the camera shows what the EKF's quality is worth on the ground.
+The round trip from pixel to ground and back is exact to 10⁻¹² px for any attitude and gimbal angle, and with perfect navigation every target is located to within 0.2 m. So the error you see is the navigation's error, which is the point: the camera shows what the EKF's quality is worth on the ground.
 
 The camera draws its noise from its own random stream, so turning it on or off doesn't change the flight.
 
@@ -528,6 +530,30 @@ Running a team from the command line:
 ./build/lettuce --mission examples/four-way-crossing.json --no-separation
 ```
 
+## Search and supply drop
+
+![Three aircraft searching for a hiker](docs/search.png)
+
+*UAV-3 has spotted the hiker and is circling to confirm. Green bands are strips already searched.*
+
+Somewhere in an area there is a lost hiker, or a campsite. The flight software gets the corners of the area and nothing else: the seed decides where they are, and the aircraft have to see them. It works with one aircraft or a team of up to 6, and every aircraft carries one supply package.
+
+1. **Sweep.** The area is cut into parallel strips, a little narrower than the camera's view, and shared out in neighbouring blocks. Strips are closer together than the aircraft can turn, so it flies every other one going out and the rest coming back. The camera looks ahead and 45° down.
+2. **Spot.** In each camera frame with the hiker in view, the chance of spotting them grows with how many pixels tall they are: about 19% for a 1.7 m person from 250 m up, 41% for a 3 m tent. Three sightings and the aircraft breaks off. Once its strips are done, it also goes back to check anything it glimpsed only once or twice.
+3. **Confirm.** It circles the spot once. Seeing it from every side cancels the compass error that limits a single pass (see *What limits it* above), which puts the hiker within 1 m or so instead of 3.
+4. **Drop.** It flies a run into the wind at 60 m, predicts at every step where the package would land if it let go now, and releases when that point is level with the hiker. More than 20 m off to one side, it goes around instead.
+5. **The team.** Everyone else stops searching and heads home, then circles until the supplies are away. If the dropping aircraft fails first, the nearest teammate takes over. If an aircraft fails while searching, its strips are shared out again.
+
+The package free-falls for one second, then comes down at 6 m/s under a parachute, drifting with the real wind. The flight software only has its own estimate of the wind, averaged over 30 s, since a gust is gone long before the package lands. In steady wind supplies land 1 m away (median), with light gusts 9 m, and in a 13 m/s wind with 2 m/s gusts 22 m.
+
+**What it leaves out:** the ground is flat and bare, so nothing hides the hiker, and nothing else gets mistaken for one. Each camera frame is an independent chance, which is kinder than real life. The aircraft doesn't get lighter when it drops the package. The hiker stays put. In about 1 flight in 70 they are missed, and the aircraft go home without a second sweep.
+
+```bash
+./build/lettuce --search 1                          # one aircraft
+./build/lettuce --search 3 --seed 12                # three; another seed is another hiding place
+./build/lettuce --search 3 --on 1 --fault engineOut 200 0   # the finder fails, a teammate drops
+```
+
 ## Build and run
 
 Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
@@ -535,7 +561,7 @@ Requires CMake 3.16+ and a C++17 compiler (GCC or Clang) on Linux or macOS.
 ```bash
 cmake -S . -B build
 cmake --build build -j
-./build/lettuce_tests               # 60 tests
+./build/lettuce_tests               # 3 tests
 ./build/lettuce_mc --runs 300       # Monte Carlo batch with pass/fail gates
 ./build/lettuce --csv run.csv       # fly the demo mission and log telemetry
 python3 tools/plot_run.py run.csv   # plot it, with the EKF estimate (needs matplotlib)
@@ -600,23 +626,15 @@ A `team` section makes it a team mission: the waypoints become targets, and each
 
 Wind is given as a speed and the compass direction it blows from, like a weather report. With an `origin`, the start point and any waypoint can be given as `lat`/`lon` instead of `e`/`n` meters; the simulator converts them, and writes positions back out in meters alongside the origin.
 
+For a search, add `"search": {"subject": "hiker", "altitude": 250, "dropAltitude": 60}` (or `"campsite"`): the waypoints are then the corners of the area, at least three of them.
+
 ### Testing
 
-- **63 unit and closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`). They cover:
-  - guidance geometry
-  - path following against direct-to-waypoint
-  - EKF accuracy and bias learning
-  - errors staying within the filter's claimed uncertainty
-  - dead reckoning through GPS loss
-  - every failsafe
-  - mission file round trips
-  - the random generator against JavaScript reference values
-  - Monte Carlo reproducibility, independence from thread count, and gates that catch a regression
-  - the airframe against the published Altius-600 figures, running out of energy, turning home on low energy, and a flight with no time limit
-  - the camera: hand-worked geometry (looking ahead, to the side, banked and pitched), pixel → ground → pixel round trips for 2,000 random poses, and locating targets in flight with perfect and with real navigation
-  - teams never sending two aircraft to one target, including teammates out of radio range for minutes
-  - the target auction and route improvement (crossings 60 → 0 on random problems), assigned targets, teams completing with an aircraft lost and with 70% radio loss, idle aircraft standing by, and traffic avoidance in the four-way crossing and in 80 random crowded missions
-- **`tools/parity_suite.sh`** flies 18 single-aircraft scenarios (including low energy and a 200 km flight) and 8 team scenarios in both engines and fails if the true or estimated position, the event log, the outcome, the camera's sightings and located targets, or (for teams) any aircraft's targets, radio traffic or separation differ.
+- **3 closed-loop tests**, clean under AddressSanitizer and UndefinedBehaviorSanitizer (`-DLETTUCE_SANITIZE=ON`):
+  - the survey box in wind, on noisy sensors and the EKF: the mission completes and stays on track
+  - the camera: targets located in flight, a steady picture and smooth corners, low and high
+  - a team losing an aircraft to an engine failure or a dead radio: the others take over its targets
+- **`tools/parity_suite.sh`** flies 19 single-aircraft scenarios (including low energy and a 200 km flight), 7 team scenarios and 4 searches (which must also get supplies delivered) in both engines, and fails if the true or estimated position, the event log, the outcome, the camera's sightings and located targets, or (for teams) any aircraft's targets, radio traffic or separation differ.
 - **`tools/mc_parity.js`** re-flies a C++ Monte Carlo report in JavaScript and checks every run's results match.
 - **CI** runs all of these on every push, plus a 500-run Monte Carlo batch whose gates must pass (60 runs in the sanitizer build).
 
@@ -641,6 +659,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 | `include/lettuce/autopilot.hpp`, `src/autopilot.cpp` | Course, altitude and airspeed loops; glide mode |
 | `include/lettuce/pid.hpp`, `src/pid.cpp` | PID with anti-windup and feed-forward |
 | `include/lettuce/camera.hpp`, `src/camera.cpp` | Gimballed camera: attitude and camera quaternions, pinhole projection, pixel to ground, target tracks |
+| `include/lettuce/search.hpp`, `src/search.cpp` | Search strips, spotting, and the supply package's fall |
 | `include/lettuce/sim.hpp`, `src/sim.cpp` | Multi-rate loop, faults, gusts, outcomes, events |
 | `include/lettuce/rng.hpp` | Seeded generator shared bit for bit with JavaScript |
 | `include/lettuce/mission.hpp`, `src/mission.cpp` | Mission files: parse, validate, build a simulation; geographic origin and lat/lon conversion |
@@ -684,6 +703,7 @@ Wind is given as a speed and the compass direction it blows from, like a weather
 - [x] Monte Carlo testing: hundreds of randomized runs with pass/fail gates in CI, and a browser view to explore them
 - [x] Camera target localization: project an image pixel to a ground point using the attitude quaternion
 - [x] Multi-vehicle coordination: target auction and re-allocation, radio with packet loss, traffic avoidance
+- [x] Search and supply drop: find a lost hiker or campsite, confirm, and parachute supplies to them
 - [ ] **MAVLink interface** so a ground station like QGroundControl can fly the simulator
 - [ ] **Full 6-DOF rigid-body dynamics** with aerodynamic coefficients
 

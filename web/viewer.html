@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lettuce · Sortie console</title>
-<meta name="claude:search" content="A dark tactical map console for a simulated fixed-wing drone. You plan missions by clicking waypoints on a map and setting wind, aircraft limits, autopilot gains and simulation settings, run them in the browser, then replay the flight with live telemetry, an event log and a scrubbable timeline. It resembles a ground-control station or command-and-control display and can compare runs side by side.">
+<meta name="claude:search" content="A dark tactical map console for a simulated fixed-wing drone. You plan missions by clicking waypoints on a map and setting wind, aircraft limits, autopilot gains and simulation settings, run them in the browser, then replay the flight with live telemetry, an event log and a scrubbable timeline. It resembles a ground-control station or command-and-control display and can compare runs side by side. Search missions send one or more drones over an area to find a lost hiker or campsite and parachute supplies to them.">
 <meta name="color-scheme" content="dark">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -225,6 +225,8 @@
   .key .sw.cam { height: 10px; border: 1px solid rgba(111,211,227,.7); background: rgba(111,211,227,.12); }
   .key .sw.tgt { width: 10px; height: 10px; border: 0; background: var(--bad); margin: 0 6px; }
   .cam-view { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--ground); border: 1px solid var(--rule); border-radius: 4px; margin: 2px 0 10px; }
+  .key .sw.strip { height: 10px; border: 1px dashed var(--plan); background: rgba(143,212,107,.2); }
+  .key .sw.chute { width: 14px; height: 8px; border: 0; border-radius: 8px 8px 0 0; background: var(--caution); margin: 0 4px; }
   .key .sw.pin { width: 10px; height: 10px; border: 0; border-radius: 50%; background: var(--caution); margin: 0 6px; }
   .kv dd small { display: block; color: var(--dim); font-size: 13px; }
   .help { margin-left: auto; color: var(--dim); text-decoration: none; }
@@ -377,6 +379,8 @@
           <li id="keyRoute"><span class="sw plan"></span>Planned route</li>
           <li id="keyTeam" hidden><span class="sw mate"></span>Teammates</li>
           <li id="keyRadio" hidden><span class="sw radio"></span>Radio contact in the last second</li>
+          <li id="keySearch" hidden><span class="sw strip"></span>Ground already searched</li>
+          <li id="keyDrop" hidden><span class="sw chute"></span>Supplies under parachute</li>
           <li id="keyGhost" hidden><span class="sw ghost"></span><span id="ghostName"></span></li>
           <li id="keyCam"><span class="sw cam"></span>What the camera sees on the ground</li>
           <li id="keyTgt"><span class="sw tgt"></span>Where a target really is (× where the camera placed it)</li>
@@ -406,6 +410,17 @@
           <label class="wide">Start from a preset
             <select id="pPreset"></select>
           </label>
+          <label class="wide">Mission type
+            <select id="sr_type"><option value="">Fly the waypoints</option><option value="hiker">Find a lost hiker, drop supplies</option><option value="campsite">Find a campsite, drop supplies</option></select>
+          </label>
+        </div>
+        <div id="searchFields" hidden>
+          <p class="hint">The waypoints outline the area to search. The aircraft don't know where in it to look: change the hiding place to move the hiker or camp somewhere else.</p>
+          <div class="fields">
+            <label>Search altitude (m) <input type="number" id="sr_altitude" min="100" max="1000" step="10"></label>
+            <label>Drop altitude (m) <input type="number" id="sr_dropAltitude" min="40" max="300" step="5"></label>
+            <label class="wide">Hiding place (any whole number) <input type="number" id="sr_seed" min="0" step="1"></label>
+          </div>
         </div>
       </div>
       <div class="section">
@@ -442,7 +457,7 @@
           </label>
         </div>
         <div id="teamFields" hidden>
-          <p class="hint">With two or more aircraft, the waypoints become targets the team shares out, in any order. Each aircraft launches 250 m to the right of the last and returns to its own launch point.</p>
+          <p class="hint" id="teamHint"></p>
           <div class="fields">
             <label>Radio loss (%) <input type="number" id="tm_drop" min="0" max="95" step="5"></label>
             <label>Radio range (m) <input type="number" id="tm_range" min="100" step="500"></label>
@@ -562,7 +577,7 @@
         <dl class="kv">
           <dt>Looking at</dt><dd id="vCamAim">–</dd>
           <dt>Gimbal</dt><dd id="vCamGimbal">–</dd>
-          <dt>Targets located</dt><dd id="vCamFound">–</dd>
+          <dt id="vCamFoundL">Targets located</dt><dd id="vCamFound">–</dd>
         </dl>
       </div>
       <div class="section">
@@ -766,6 +781,11 @@
     { name: "Engine failure: glide home", make: () => {
       const m = Sim.clone(Sim.DEFAULT_MISSION); m.name = "Engine failure";
       m.faults = [{ type: "engineOut", start: 100, duration: 0 }]; return m; } },
+    { name: "Search: 1 aircraft finds a lost hiker, drops supplies", make: () => Sim.searchDemo(1) },
+    { name: "Search: 3 aircraft split the area", make: () => Sim.searchDemo(3) },
+    { name: "Search: the finder's engine fails, a teammate drops", make: () => {
+      const m = Sim.searchDemo(3); m.name = "Search: finder's engine fails";
+      m.faults = [{ type: "engineOut", start: 200, duration: 0, vehicle: 1 }]; return m; } },
     { name: "Team: 3 aircraft share 8 targets", make: () => Sim.teamDemo(3) },
     { name: "Team: engine failure, the others take over", make: () => {
       const m = Sim.teamDemo(3); m.name = "Team: engine failure";
@@ -812,7 +832,7 @@
       vehicles: r.vehicles, result: r.result, targets: r.targets || [], vi: 0,
       duration: Math.max(...r.vehicles.map((v) => v.frames[v.frames.length - 1][0])),
     };
-    applyVehicle(r, 0);
+    applyVehicle(r, r.search ? Math.max(0, r.search.foundBy) : 0);   // follow whoever finds them
     return r;
   }
   function applyVehicle(r, i) {
@@ -848,13 +868,15 @@
     $("ghostSelect").disabled = !!run.team;
     autoSpeed();
     const vs = $("vehSelect");
-    vs.hidden = !run.team;
+    const several = !!run.team && run.team.vehicles.length > 1;
+    vs.hidden = !several;
     if (run.team) {
       vs.innerHTML = run.team.vehicles.map((v, k) => `<option value="${k}">${esc(v.name)}</option>`).join("");
       vs.value = run.team.vi;
     }
     $("keyRoute").hidden = !!run.team;
-    $("keyTeam").hidden = $("keyRadio").hidden = !run.team;
+    $("keyTeam").hidden = $("keyRadio").hidden = !several;
+    $("keySearch").hidden = $("keyDrop").hidden = !run.search;
     t = 0; playing = false; updatePlayIcon();
     buildLists();
     fitMission();
@@ -992,14 +1014,25 @@
   }
 
   // ================================================================ replay side panels
+  // ---- search and supply drop
+  const subjectName = (r) => (r.search.subject === "campsite" ? "Campsite" : "Hiker");
+  const targetLabel = (i) => (run.search ? subjectName(run) : run.team ? `T${i + 1}` : `WP${i + 1}`);
+  // What a searching aircraft is doing at time t, from its event log.
+  function searchActivity() {
+    const ev = run.events.filter((e) => e.kind === "search" && e.t <= t + 1e-6).pop();
+    if (!ev) return "";
+    if (/^Possible/.test(ev.text)) return "Circling the sighting";
+    return /released|search over/.test(ev.text) ? "" : "Supply run";
+  }
+
   function buildLists() {
     const tm = run.team;
-    $("wpTitle").textContent = tm ? "Targets" : "Mission plan";
-    $("wpList").innerHTML = run.waypoints.map((w, i) => {
+    $("wpTitle").textContent = run.search ? "Search strips" : tm ? "Targets" : "Mission plan";
+    $("wpList").innerHTML = (run.search ? run.search.strips : run.waypoints).map((w, i) => {
       if (!tm) return `<li><span class="id">WP${i + 1}</span><span class="meta">${Math.round(w.alt)} m at ${Math.round(w.speed)} m/s</span></li>`;
       const tg = tm.targets[i] || { visitedAt: -1, by: -1 };
       const who = tg.by >= 0 && tm.vehicles[tg.by] ? tm.vehicles[tg.by].name : "";
-      return `<li><span class="id">T${i + 1}</span><span class="meta">${tg.visitedAt >= 0 ? `${esc(who)} at ${fmtTime(tg.visitedAt, false)}` : "Not visited"}</span></li>`;
+      return `<li><span class="id">${run.search ? i + 1 : `T${i + 1}`}</span><span class="meta">${tg.visitedAt >= 0 ? `${esc(who)} at ${fmtTime(tg.visitedAt, false)}` : run.search ? "Not finished" : "Not visited"}</span></li>`;
     }).join("");
     $("eventList").innerHTML = run.events.map((ev) =>
       `<li><button type="button" class="k-${esc(ev.kind)}" data-t="${+ev.t}"><time>${fmtTime(ev.t, false)}</time><span>${esc(ev.text)}</span></button></li>`).join("");
@@ -1078,20 +1111,33 @@
     const minSep = run.mission && run.mission.team ? run.mission.team.separation.minDistance : 120;
     const mine = tm.targets.filter((tg) => tg.by === tm.vi).length;
     const pct = tr.messagesSent ? Math.round((100 * tr.messagesDelivered) / tr.messagesSent) : 100;
-    const key = [
+    const q = run.search, drop = q && q.drops[0], alone = tm.vehicles.length < 2;
+    const radio = [
+      ["Closest two aircraft came", `${tr.minSeparation.toFixed(0)} m`],
+      ["Separation losses", `${tr.separationLosses} (inside ${minSep} m)`],
+      ["Radio messages delivered", `${pct}% of ${tr.messagesSent}`],
+    ];
+    const key = q ? [
+      ["Outcome", tr.outcomeText],
+      ["Found", q.foundAt >= 0 ? `${fmtTime(q.foundAt, false)}, by ${tm.vehicles[q.foundBy].name}` : "Not found"],
+      ["Position worked out to", q.foundAt >= 0 ? `${Math.hypot(q.siteE - run.camera.targets[0].trueE, q.siteN - run.camera.targets[0].trueN).toFixed(1)} m` : "–"],
+      ["Supplies dropped by", drop ? tm.vehicles[drop.by].name : "–"],
+      ["Landed", drop && drop.landedAt >= 0 ? `${drop.miss.toFixed(0)} m away, after a ${(drop.landedAt - drop.releasedAt).toFixed(0)} s fall` : "–"],
+      ["Strips searched", `${tr.visited} of ${tr.targets}`],
+      ["Taken over from a teammate", `${tr.reallocations} strip${tr.reallocations === 1 ? "" : "s"}`],
+      ...(alone ? [] : radio),
+    ] : [
       ["Outcome", tr.outcomeText],
       ["Targets visited", `${tr.visited} of ${tr.targets}`],
       ["Visited twice", String(tr.duplicates)],
       ["Taken over from a teammate", `${tr.reallocations} target${tr.reallocations === 1 ? "" : "s"}`],
-      ["Closest two aircraft came", `${tr.minSeparation.toFixed(0)} m`],
-      ["Separation losses", `${tr.separationLosses} (inside ${minSep} m)`],
-      ["Radio messages delivered", `${pct}% of ${tr.messagesSent}`],
+      ...radio,
       ["Targets located", camSummary(run)],
     ];
     const windW = run.config.wind || [0, 0], ws = Math.hypot(windW[0], windW[1]);
     const more = [
       [v.name, vr.outcomeText],
-      [`${v.name}: targets visited`, String(mine)],
+      [`${v.name}: ${q ? "strips searched" : "targets visited"}`, String(mine)],
       [`${v.name}: flight time`, fmtTime(vr.time, false)],
       [`${v.name}: worst position error`, hasEst(run) ? `${vr.maxEstError.toFixed(1)} m` : "None"],
       ["Aircraft", String(tm.vehicles.length)],
@@ -1156,6 +1202,14 @@
       } else if (s.mode !== 0) {
         $("vWp").textContent = ["", "Holding position", "Returning to launch", "Gliding home"][s.mode];
         $("vDist").textContent = s.mode === 1 ? "–" : `${fmtDist(toHome)} to home`;
+      } else if (run.search && searchActivity()) {
+        const g = run.camera.targets[0];
+        $("vWp").textContent = searchActivity();
+        $("vDist").textContent = `${fmtDist(Math.hypot(g.trueE - s.e, g.trueN - s.n))} to the ${run.search.subject}`;
+      } else if (run.search && s.target >= 0) {
+        const q = run.search.strips[s.target];
+        $("vWp").textContent = `Searching strip ${s.target + 1}`;
+        $("vDist").textContent = fmtDist(Math.min(Math.hypot(q[0] - s.e, q[1] - s.n), Math.hypot(q[2] - s.e, q[3] - s.n)));
       } else if (s.target >= 0 && run.waypoints[s.target]) {
         const w = run.waypoints[s.target];
         $("vWp").textContent = `Target T${s.target + 1}`;
@@ -1521,6 +1575,7 @@
   // A target's located position is shown once the aircraft has been there.
   function camRevealed(s, i) {
     if (t >= duration() - 1e-6) return true;
+    if (run.search) return run.search.foundAt >= 0 && run.search.foundAt <= t + 1e-6;
     if (run.team) { const tg = run.team.targets[i]; return !!tg && tg.visitedAt >= 0 && tg.visitedAt <= t + 1e-6; }
     return s.wp > i;
   }
@@ -1615,7 +1670,7 @@
       if (p.depth <= 0 || p.u < -20 || p.u > c.widthPx + 20 || p.v < -20 || p.v > c.heightPx + 20) return;
       const x = p.u * sx, y = p.v * sy, sz = Math.max(3, Math.min(14, 2500 / p.depth)) * dpr;
       ctx.fillStyle = C.bad; ctx.fillRect(x - sz / 2, y - sz / 2, sz, sz);
-      const label = run.team ? `T${i + 1}` : `WP${i + 1}`;
+      const label = targetLabel(i);
       const inside = p.u >= 0 && p.u < c.widthPx && p.v >= 0 && p.v < c.heightPx;
       const range = Math.hypot(truth.x - pos.x, truth.y - pos.y, pos.z);
       if (inside && s.camSeen > 0 && range <= 3000) {
@@ -1646,17 +1701,67 @@
     $("keyCam").hidden = $("keyTgt").hidden = !on;
     if (!on) return;
     drawCamView(s);
-    const name = (i) => (run.team ? `T${i + 1}` : `WP${i + 1}`);
-    $("vCamAim").textContent = s.ended ? "–" : s.camAim < 0 ? "No target: looking ahead"
-      : name(s.camAim);
+    $("vCamAim").textContent = s.ended ? "–" : s.camAim < 0 ? run.search ? "Searching the ground ahead" : "No target: looking ahead"
+      : targetLabel(s.camAim);
     const pan = ((s.camPan + 540) % 360) - 180;
     $("vCamGimbal").textContent = s.ended ? "–"
       : `${Math.abs(pan).toFixed(0)}° ${Math.abs(pan) < 0.5 ? "ahead" : pan > 0 ? "right" : "left"}, ${Math.abs(s.camTilt).toFixed(0)}° ${s.camTilt < 0 ? "up (at its limit)" : "down"}`;
     const tgs = run.camera.targets;
     const shown = tgs.map((tg, i) => i).filter((i) => tgs[i].estE !== undefined && camRevealed(s, i));
+    if (run.search) {
+      $("vCamFoundL").textContent = `${subjectName(run)} located`;
+      $("vCamFound").innerHTML = shown.length ? `Yes<small>${tgs[0].error.toFixed(1)} m from the real spot</small>` : "Not yet";
+      return;
+    }
+    $("vCamFoundL").textContent = "Targets located";
     if (!shown.length) { $("vCamFound").textContent = `0 of ${tgs.length}`; return; }
     const mean = shown.reduce((a, i) => a + tgs[i].error, 0) / shown.length;
     $("vCamFound").innerHTML = `${shown.length} of ${tgs.length}<small>average ${mean.toFixed(1)} m from the real spot</small>`;
+  }
+
+  // Outline of the search area, with the strips to fly across it.
+  function drawSearchArea(ctx, corners, strips, doneAt) {
+    const path = () => { ctx.beginPath(); corners.forEach((w, i) => { const [x, y] = toScreen(w.e, w.n); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.closePath(); };
+    const across = strips.length && strips[0][0] === strips[0][2] ? 0 : 1;
+    const gap = strips.length > 1 ? Math.abs(strips[1][across] - strips[0][across]) : 5000;
+    ctx.save(); path(); ctx.clip();
+    strips.forEach((q, i) => {
+      const [x0, y0] = toScreen(q[0], q[1]), [x1, y1] = toScreen(q[2], q[3]);
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
+      if (doneAt(i)) { ctx.strokeStyle = "rgba(143,212,107,.14)"; ctx.lineWidth = gap * view.scale; ctx.stroke(); }
+      ctx.strokeStyle = "rgba(217,211,194,.3)"; ctx.lineWidth = 1; ctx.setLineDash([4, 6]); ctx.stroke(); ctx.setLineDash([]);
+    });
+    ctx.restore();
+    path(); ctx.strokeStyle = C.plan; ctx.lineWidth = 1.6; ctx.setLineDash([8, 5]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  function drawTag(ctx, x, y, text, color) {
+    ctx.font = FONT(600, 12);
+    const w = ctx.measureText(text).width + 10, lx = Math.max(4, Math.min(mw - w - 4, x + 10)), ly = Math.max(4, Math.min(mh - 23, y + 8));
+    ctx.fillStyle = "rgba(15,26,19,.88)"; ctx.fillRect(lx, ly, w, 19);
+    ctx.fillStyle = color; ctx.fillText(text, lx + 5, ly + 14);
+  }
+  // Where the hiker or campsite is, and the supplies on their way down.
+  function drawSearchSite(ctx) {
+    const g = run.camera.targets[0], [gx, gy] = toScreen(g.trueE, g.trueN);
+    const isFound = run.search.foundAt >= 0 && run.search.foundAt <= t + 1e-6;
+    const landed = run.search.drops.some((d) => d.landedAt >= 0 && d.landedAt <= t + 1e-6);
+    drawTag(ctx, gx, gy, `${subjectName(run)}${landed ? ", supplied" : isFound ? ", found" : " (not found yet)"}`, isFound ? C.ok : C.bad);
+    for (const d of run.search.drops) {
+      if (!d.path.length || d.releasedAt > t) continue;
+      const k = Math.max(1, d.path.findIndex((p) => p[0] > t)), all = d.path[d.path.length - 1][0] <= t;
+      const a = d.path[all ? d.path.length - 1 : k - 1], b = d.path[all ? d.path.length - 1 : Math.min(k, d.path.length - 1)];
+      const u = b[0] > a[0] ? (t - a[0]) / (b[0] - a[0]) : 0, at = [1, 2, 3].map((i) => a[i] + (b[i] - a[i]) * u);
+      ctx.strokeStyle = C.caution; ctx.lineWidth = 1.5; ctx.beginPath();
+      d.path.filter((p) => p[0] <= t).forEach((p, i) => { const [x, y] = toScreen(p[1], p[2]); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+      const [x, y] = toScreen(at[0], at[1]); ctx.lineTo(x, y); ctx.stroke();
+      ctx.fillStyle = C.caution;
+      if (!all) {   // canopy
+        ctx.beginPath(); ctx.arc(x, y - 9, 8, Math.PI, 0); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(x - 8, y - 9); ctx.lineTo(x, y); ctx.lineTo(x + 8, y - 9); ctx.stroke();
+        drawTag(ctx, x, y - 38, `Supplies, ${Math.max(0, at[2]).toFixed(0)} m up`, C.caution);
+      }
+      ctx.fillRect(x - 3.5, y - 3.5, 7, 7);
+    }
   }
 
   function drawTeamReplay(s) {
@@ -1672,7 +1777,9 @@
       ctx.beginPath(); ctx.moveTo(hx - 6, hy); ctx.lineTo(hx + 6, hy); ctx.moveTo(hx, hy - 6); ctx.lineTo(hx, hy + 6); ctx.stroke();
     });
     // targets
-    run.waypoints.forEach((w, i) => {
+    if (run.search) {
+      drawSearchArea(ctx, run.waypoints, run.search.strips, (i) => tm.targets[i].visitedAt >= 0 && tm.targets[i].visitedAt <= t + 1e-6);
+    } else run.waypoints.forEach((w, i) => {
       const tg = tm.targets[i];
       const visited = !!tg && tg.visitedAt >= 0 && tg.visitedAt <= t + 1e-6;
       const state = i === s.target && s.mode === 0 && !s.ended ? "active" : visited ? "passed" : "";
@@ -1696,6 +1803,7 @@
       ss.forEach((q, i) => drawFootprint(ctx, q, i === tm.vi));
       drawCamTargets(ctx, s);
     }
+    if (run.search) drawSearchSite(ctx);
     if (hasEst(run)) drawEstimateTrail(ctx, s);
     drawEventPins(ctx);
     // giving-way rings, then teammates
@@ -1752,13 +1860,14 @@
     const step = drawBase(ctx, home);
     // acceptance radius circles
     ctx.strokeStyle = "rgba(217,211,194,.25)"; ctx.setLineDash([2, 4]); ctx.lineWidth = 1;
-    plan.waypoints.forEach((w) => { const [x, y] = toScreen(w.e, w.n); ctx.beginPath(); ctx.arc(x, y, plan.sim.acceptanceRadius * view.scale, 0, Math.PI * 2); ctx.stroke(); });
+    if (plan.search) { if (plan.waypoints.length) drawSearchArea(ctx, plan.waypoints, planStrips(), () => false); }
+    else plan.waypoints.forEach((w) => { const [x, y] = toScreen(w.e, w.n); ctx.beginPath(); ctx.arc(x, y, plan.sim.acceptanceRadius * view.scale, 0, Math.PI * 2); ctx.stroke(); });
     ctx.setLineDash([]);
     const team = isTeam(plan);
-    if (!team) drawRoute(ctx, home, plan.waypoints, 0.8);
-    const homeWp = drawHome(ctx, home, team ? [] : plan.waypoints, drag && drag.kind === "home");
+    if (!team && !plan.search) drawRoute(ctx, home, plan.waypoints, 0.8);
+    const homeWp = drawHome(ctx, home, team || plan.search ? [] : plan.waypoints, drag && drag.kind === "home");
     plan.waypoints.forEach((w, i) => drawWaypoint(ctx, w, i, i === selWp ? "selected" : "", homeWp,
-      team && w.vehicle && plan.team.vehicles[w.vehicle - 1] ? `${Math.round(w.alt)} m, for ${plan.team.vehicles[w.vehicle - 1].name}` : `${Math.round(w.alt)} m, ${Math.round(w.speed)} m/s`, team ? `T${i + 1}` : ""));
+      plan.search ? "search area" : team && w.vehicle && plan.team.vehicles[w.vehicle - 1] ? `${Math.round(w.alt)} m, for ${plan.team.vehicles[w.vehicle - 1].name}` : `${Math.round(w.alt)} m, ${Math.round(w.speed)} m/s`, plan.search ? `Corner ${i + 1}` : team ? `T${i + 1}` : ""));
     // start aircraft
     if (team && planRoutes) {
       // Each aircraft's planned route: launch, its targets in order, back home.
@@ -1985,11 +2094,11 @@
         ctx.beginPath(); ctx.moveTo(x, 4); ctx.lineTo(x, bottom); ctx.stroke();
         return;
       }
-      if (ev.kind !== "waypoint") return;
+      if (ev.kind !== "waypoint" || /end of (strip|the)/.test(ev.text)) return;
       const x = Math.round(X(ev.t)) + .5;
       ctx.strokeStyle = C.plan; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, bottom); ctx.lineTo(x, bottom + 6); ctx.stroke();
       ctx.fillStyle = ev.t <= t ? C.plan : C.dim;
-      ctx.textAlign = x > pw - 30 ? "right" : "center"; ctx.fillText(ev.text.replace("Reached ", ""), x, ph - 3); ctx.textAlign = "left";
+      ctx.textAlign = x > pw - 30 ? "right" : "center"; ctx.fillText(ev.text.replace(/Reached (start of (the )?)?/, ""), x, ph - 3); ctx.textAlign = "left";
     });
     const s = sample(run, F, t), px = X(t);
     ctx.strokeStyle = C.text; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke();
@@ -2097,7 +2206,17 @@
     syncPlanForms();
   }
 
+  const planStrips = () => { try { return Sim.searchStrips(plan).slice(0, 300).map((s) => [s.a.x, s.a.y, s.b.x, s.b.y]); } catch { return []; } };
+  function syncSearchForms() {
+    const q = plan.search;
+    $("sr_type").value = q ? q.subject : "";
+    $("searchFields").hidden = !q;
+    if (q) { $("sr_altitude").value = q.altitude; $("sr_dropAltitude").value = q.dropAltitude; $("sr_seed").value = plan.sensors.seed; }
+    $("wpHead").textContent = q ? "Search area corners" : isTeam(plan) ? "Targets" : "Waypoints";
+    $("teamHint").textContent = `${q ? "The aircraft split the area between them, and whoever finds the hiker or camp makes the drop." : "With two or more aircraft, the waypoints become targets the team shares out, in any order."} Each aircraft launches 250 m to the right of the last and returns to its own launch point.`;
+  }
   function syncPlanForms() {
+    syncSearchForms();
     $("pName").value = plan.name;
     FIELD_DEFS.start.forEach(([k]) => ($(`st_${k}`).value = +plan.start[k]));
     [...FIELD_DEFS.acMain, ...FIELD_DEFS.acMore].forEach(([k]) => ($(`ac_${k}`).value = +plan.aircraft[k]));
@@ -2125,6 +2244,12 @@
     const el = e.target, id = el.id, v = parseFloat(el.value);
     const ok = isFinite(v);
     if (id === "pName") plan.name = el.value;
+    else if (id === "sr_type") {
+      plan.search = el.value ? { altitude: 250, dropAltitude: 60, ...plan.search, subject: el.value } : null;
+      syncSearchForms(); renderPlanList();
+    }
+    else if (id === "sr_seed") { if (!ok) return; plan.sensors.seed = v; $("sn_seed").value = v; }
+    else if (id.startsWith("sr_")) { if (!ok || !plan.search) return; plan.search[id.slice(3)] = v; }
     else if (id === "ap_ff") plan.autopilot.throttleFeedForward = el.checked;
     else if ((id === "orLat" || id === "orLon") && ok && plan.origin) {
       if (id === "orLat" && Math.abs(v) <= 85) plan.origin.lat = v;
@@ -2143,7 +2268,7 @@
     else if (id.startsWith("gd_") && ok) plan.guidance[id.slice(3)] = v;
     else if (el.dataset.ftype != null) plan.faults[+el.dataset.ftype].type = el.value;
     else if (el.dataset.fveh != null) plan.faults[+el.dataset.fveh].vehicle = +el.value;
-    else if (id === "tm_count") { layoutTeam(+el.value); syncTeamForms(); renderFaults(); renderPlanList(); fitMission(); }
+    else if (id === "tm_count") { layoutTeam(+el.value); syncTeamForms(); syncSearchForms(); renderFaults(); renderPlanList(); fitMission(); }
     else if (id === "tm_sep") { if (plan.team) plan.team.separation.enabled = el.checked; }
     else if (id === "tm_drop" && ok && plan.team) plan.team.comms.dropRate = Math.min(0.95, Math.max(0, v / 100));
     else if (id === "tm_range" && ok && plan.team) plan.team.comms.range = v;
@@ -2200,7 +2325,6 @@
   }
   function syncTeamForms() {
     const team = isTeam(plan);
-    $("wpHead").textContent = team ? "Targets" : "Waypoints";
     $("tm_count").value = String(team ? Math.min(6, plan.team.vehicles.length) : 1);
     $("teamFields").hidden = !team;
     if (!team) return;
@@ -2223,17 +2347,17 @@
   }
 
   function renderPlanList() {
-    const team = isTeam(plan);
+    const team = isTeam(plan) && !plan.search, tag = plan.search ? "Corner " : team ? "T" : "WP";
     $("editWps").innerHTML = plan.waypoints.map((w, i) => `
       <li class="${i === selWp ? "sel" : ""}${team ? " team" : ""}" data-row="${i}">
-        <span class="id" data-pick="${i}">${team ? "T" : "WP"}${i + 1}</span>
-        <label>Alt (m)<input type="number" step="5" data-wp="${i}" data-k="alt" value="${+w.alt}"></label>
-        <label>Speed (m/s)<input type="number" step="0.5" data-wp="${i}" data-k="speed" value="${+w.speed}"></label>
+        <span class="id" data-pick="${i}">${tag}${i + 1}</span>
+        ${plan.search ? "" : `<label>Alt (m)<input type="number" step="5" data-wp="${i}" data-k="alt" value="${+w.alt}"></label>
+        <label>Speed (m/s)<input type="number" step="0.5" data-wp="${i}" data-k="speed" value="${+w.speed}"></label>`}
         ${team ? `<label class="veh">Assigned to<select data-wveh="${i}"><option value="0">Any aircraft (the team decides)</option>${plan.team.vehicles.map((v, k) => `<option value="${k + 1}"${(w.vehicle || 0) === k + 1 ? " selected" : ""}>${esc(v.name)}</option>`).join("")}</select></label>` : ""}
         <span class="ops">
-          ${team ? "" : `<button class="btn icon" type="button" data-op="up" data-i="${i}" aria-label="Move WP${i + 1} earlier" ${i ? "" : "disabled"}>↑</button>
-          <button class="btn icon" type="button" data-op="down" data-i="${i}" aria-label="Move WP${i + 1} later" ${i < plan.waypoints.length - 1 ? "" : "disabled"}>↓</button>`}
-          <button class="btn icon" type="button" data-op="del" data-i="${i}" aria-label="Delete WP${i + 1}">✕</button>
+          ${team ? "" : `<button class="btn icon" type="button" data-op="up" data-i="${i}" aria-label="Move ${tag}${i + 1} earlier" ${i ? "" : "disabled"}>↑</button>
+          <button class="btn icon" type="button" data-op="down" data-i="${i}" aria-label="Move ${tag}${i + 1} later" ${i < plan.waypoints.length - 1 ? "" : "disabled"}>↓</button>`}
+          <button class="btn icon" type="button" data-op="del" data-i="${i}" aria-label="Delete ${tag}${i + 1}">✕</button>
         </span>
       </li>`).join("");
     $("wpCount").textContent = `${plan.waypoints.length} total`;
@@ -2391,7 +2515,8 @@
   }
   function updateAddLabel() {
     const last = selWp < 0 || selWp >= plan.waypoints.length - 1;
-    $("addWpBtn").textContent = last ? `Add WP${plan.waypoints.length + 1}` : `Insert after WP${selWp + 1}`;
+    const tag = plan.search ? "corner " : "WP";
+    $("addWpBtn").textContent = last ? `Add ${tag}${plan.waypoints.length + 1}` : `Insert after ${tag}${selWp + 1}`;
   }
   $("addWpBtn").addEventListener("click", () => {
     const vals = ["nwE", "nwN", "nwAlt", "nwSpd"].map((id) => parseFloat($(id).value));
@@ -2460,7 +2585,7 @@
   // The routes the team would agree at launch, previewed on the map.
   let planRoutes = null;
   function updatePlanRoutes() {
-    try { planRoutes = isTeam(plan) ? Sim.teamPlan(plan) : null; } catch { planRoutes = null; }
+    try { planRoutes = isTeam(plan) && !plan.search ? Sim.teamPlan(plan) : null; } catch { planRoutes = null; }
   }
 
   function planChanged(full) {
@@ -2473,7 +2598,17 @@
     for (const w of plan.waypoints) { est += Math.hypot(w.e - e, w.n - n) / Math.max(w.speed, 1); e = w.e; n = w.n; }
     const turnR = (plan.start.speed ** 2) / (9.80665 * Math.tan((plan.aircraft.maxBankDeg * Math.PI) / 180));
     const tm = isTeam(plan) ? plan.team : null;
-    $("planStats").innerHTML = (tm ? [
+    const windStat = ["Wind", plan.wind.speed ? `${plan.wind.speed} m/s from ${Math.round(plan.wind.fromDeg)}°${plan.environment.gustSigma ? ", gusty" : ""}` : plan.environment.gustSigma ? "Gusty" : "Calm"];
+    const strips = plan.search ? planStrips() : [], crew = tm ? tm.vehicles.length : 1;
+    const sweep = strips.reduce((a, q) => a + Math.hypot(q[2] - q[0], q[3] - q[1]) + 450, 0) / crew / plan.aircraft.cruiseSpeed;
+    $("planStats").innerHTML = (plan.search ? [
+      ["Area", `${(Math.abs(plan.waypoints.reduce((a, w, i, ws) => { const b2 = ws[(i + 1) % ws.length]; return a + w.e * b2.n - b2.e * w.n; }, 0)) / 2e6).toFixed(2)} km²`],
+      ["Strips", strips.length],
+      ["Aircraft", crew],
+      ["Search it all in about", fmtTime(sweep, false)],
+      windStat,
+      ["Faults", plan.faults.length ? `${plan.faults.length} scheduled` : "None"],
+    ] : tm ? [
       ["Targets", plan.waypoints.length],
       ["Aircraft", tm.vehicles.length],
       ["Radio loss", `${Math.round(tm.comms.dropRate * 100)}%`],
@@ -2821,6 +2956,7 @@ self.onmessage = (e) => {
     if (mcJob) return;
     let base;
     try { base = Sim.normalizeMission(plan); } catch (e) { toast(`The planned mission isn't valid: ${e.message}`); return; }
+    if (base.search) { toast("Monte Carlo flies waypoint missions. Set the mission type to \"Fly the waypoints\" first."); return; }
     if (isTeam(base)) {
       // Monte Carlo flies one aircraft: the team's first, with its failures.
       const v = base.team.vehicles[0];

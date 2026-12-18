@@ -65,6 +65,16 @@ struct TeamSpec {
     bool active() const { return vehicles.size() >= 2; }
 };
 
+// Search and supply drop (see search.hpp). When on, the waypoints are the
+// corners of the area to search, and the mission flies through the team
+// layer even with one aircraft.
+struct SearchSpec {
+    bool enabled = false;
+    std::string subject = "hiker";  // or "campsite"
+    double altitude = 250.0;        // m, while searching
+    double dropAltitude = 60.0;     // m, on the supply run
+};
+
 struct MissionSpec {
     std::string name = "Survey box";
     GeoOrigin origin;
@@ -93,6 +103,8 @@ struct MissionSpec {
 
     std::vector<Waypoint> waypoints;   // in a team mission: the targets, in no particular order
     TeamSpec team;
+    SearchSpec search;
+    bool flownByTeam() const { return team.active() || search.enabled; }
 
     // Wind as an ENU vector (the direction the air moves toward).
     Vec3 windVector() const;
@@ -101,6 +113,8 @@ struct MissionSpec {
     static MissionSpec demo();
     // A team of `n` aircraft (2-8) sharing eight survey targets.
     static MissionSpec teamDemo(int n = 3);
+    // `n` aircraft (1-6) looking for a lost hiker in wind.
+    static MissionSpec searchDemo(int n = 1);
 };
 
 // Throws std::runtime_error with a readable message on bad input.

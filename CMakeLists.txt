@@ -24,6 +24,7 @@ add_library(lettuce_core
   src/camera.cpp
   src/ekf.cpp
   src/montecarlo.cpp
+  src/search.cpp
   src/team.cpp
 )
 target_include_directories(lettuce_core PUBLIC include)
