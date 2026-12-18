@@ -1478,9 +1478,9 @@
   // ---------------------------------------------------------------- search
 
   // Search and supply drop. Mirrors search.hpp / search.cpp: see there for how it works.
-  const SPOT_SIGHTINGS = 3, MAX_DROP_MISS = 20.0, DROP_RUN_IN = 1600.0, DROP_RUN_OUT = 600.0, WIND_AVERAGE_TAU = 30.0;
+  const SPOT_SIGHTINGS = 3, MAX_DROP_MISS = 20.0, DROP_RUN_IN = 1200.0, DROP_RUN_OUT = 900.0, WIND_AVERAGE_TAU = 30.0;
   const STRIP_OVERLAP = 0.8, CHUTE_DELAY = 1.0, FREE_FALL_SPEED = 50.0, CHUTE_SPEED = 6.0, PREDICT_DT = 0.01;
-  const LOOK_SIGMA = 3.0, SURE_EVIDENCE = 20.7, MAX_CIRCLES = 3.0, SAME_PLACE = 40.0, SECTORS = 16, CANOPY_GAP = 0.4;
+  const LOOK_SIGMA = 3.0, SURE_EVIDENCE = 20.7, MIN_CIRCLES = 0.5, MAX_CIRCLES = 3.0, SAME_PLACE = 40.0, SECTORS = 16, CANOPY_GAP = 0.4;
   const vfov = (c) => 2.0 * Math.atan(Math.tan(deg2rad(c.hfovDeg) / 2.0) * c.heightPx / c.widthPx);
   const searchSwath = (c, altitude) => 2.0 * ((altitude - GROUND_ALT) / Math.sin(deg2rad(IDLE_DEPRESSION_DEG))) * Math.tan(deg2rad(c.hfovDeg) / 2.0);
   const searchLookAhead = (c, altitude) => (altitude - GROUND_ALT) / Math.tan(deg2rad(IDLE_DEPRESSION_DEG) + vfov(c) / 2.0);
@@ -1820,10 +1820,11 @@
     }
     const available = (a) => !a.flight.finished && (a.flight.nav.mode === MODE.Mission || a.flight.nav.mode === MODE.Hold);
     const cruise = m.aircraft.cruiseSpeed;
-    // Heights that keep aircraft apart. A search brings everyone home at once, so stack them.
+    // Heights that keep aircraft apart. In a search each has its own, all the way
+    // home: only the one making the supply drop leaves it.
     const level = sep.verticalBuffer + 10.0;
-    const searchAlt = (a) => search.altitude + level * (a.id % 3);   // neighbours differ
-    const homeZ = (a) => a.home.z + (search ? level * a.id : 0.0);
+    const searchAlt = (a) => search.altitude + level * a.id;
+    const homeZ = (a) => (search && !a.claims ? searchAlt(a) : a.home.z);
     const stripRoute = (a) => {
       const wps = [], now = a.flight.nav.wps, i = a.flight.nav.index;
       let at = a.navValid ? a.nav : a.home;
@@ -1958,7 +1959,7 @@
           say(`Not a ${search.subject}: ruled out`);
           return backToSearch();
         }
-        if (circles < 1.0 || (tr.evidence < SURE_EVIDENCE && circles < MAX_CIRCLES)) return true;
+        if (circles < MIN_CIRCLES || (tr.evidence < SURE_EVIDENCE && circles < MAX_CIRCLES)) return true;
         a.found = a.claims = true;
         a.site = spot;
         say(`${search.subject === "campsite" ? "Campsite" : "Hiker"} confirmed: starting the supply run`);
@@ -2020,7 +2021,7 @@
         let allDone = true;
         for (const d of a.done) allDone = allDone && !!d;
         if (a.found) allDone = a.delivered;
-        navigator.setStandBy(!allDone, a.home.z + level * a.id);
+        navigator.setStandBy(!allDone, search ? homeZ(a) : a.home.z + level * a.id);
         if (!available(a)) return;
 
         for (let j = 0; j < n; ++j) {
@@ -2147,6 +2148,16 @@
         let heard = 0;
         for (let j = 0; j < n; ++j) if (j !== a.id && t - a.peers[j].lastRx <= 1.0) heard |= 1 << j;
         frame.heard = heard;
+
+        // Going down for the supply run: stay level until teammates below are well clear.
+        if (a.claims && sep.enabled && navigator.mode !== MODE.Glide) {
+          for (let j = 0; j < n; ++j) {
+            const p = a.peers[j];
+            if (j === a.id || !p.airborne || t - p.heard > cc.lostAfter) continue;
+            const q = predicted(p, t);
+            if (q.z < nav.z && q.z > tg.altitude && dist2(q, nav) < 5.0 * sep.minDistance) tg.altitude = Math.max(tg.altitude, q.z + level);
+          }
+        }
 
         if (sep.enabled && navigator.mode !== MODE.Glide) {
           let soonest = Infinity, who = -1, whoPos = null, whoVelE = 0.0, whoVelN = 0.0, whoVelU = 0.0, whoTc = 0.0;

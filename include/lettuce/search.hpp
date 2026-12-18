@@ -16,7 +16,7 @@
 //   Confirm  After kSpotSightings the aircraft circles the spot. Seeing it
 //            from every side averages out the compass error, and each look is
 //            noisy evidence for or against: it keeps circling until it is
-//            99% sure, for up to kMaxCircles. A lookalike is ruled out, by
+//            99% sure, for kMinCircles to kMaxCircles. A lookalike is ruled out, by
 //            radio for the whole team, and the search goes on. Once its
 //            first sweep is done it goes back to check anything it only glimpsed.
 //   Drop     It flies a run into the estimated average wind, predicting every step
@@ -40,12 +40,13 @@ namespace lettuce {
 constexpr int kSpotSightings = 3;       // sightings before breaking off to circle
 constexpr double kLookSigma = 3.0;      // noise on one look's evidence, where a hiker averages +1 and a lookalike -1
 constexpr double kSureEvidence = 20.7;  // total that makes it 99% sure: ln(99) * sigma^2 / 2
+constexpr double kMinCircles = 0.5;     // seen from two sides at least, so the spot is located well enough
 constexpr double kMaxCircles = 3.0;     // then go with the likelier answer
 constexpr double kSamePlace = 40.0;     // m: closer than this to a ruled-out spot is the same thing
 constexpr double kMaxDropMiss = 20.0;   // m to the side; further off, go around
-constexpr double kDropRunIn = 1600.0;   // m, run up to the hiker: room to settle on the line after a U-turn
+constexpr double kDropRunIn = 1200.0;   // m, run up to the hiker: shorter, and it often has to go around
 constexpr double kWindAverageTau = 30.0; // s: gusts come and go during the fall, so aim with the average wind
-constexpr double kDropRunOut = 600.0;   // m, and past them
+constexpr double kDropRunOut = 900.0;   // m, and past them
 
 // One strip to fly, from a to b or b to a. `mid` stands for it in distance sums.
 struct Strip {

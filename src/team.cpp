@@ -578,10 +578,11 @@ TeamResult TeamSimulation::run() {
         a.peers.resize(static_cast<std::size_t>(n));
     }
 
-    // Heights that keep aircraft apart. A search brings everyone home at once, so stack them.
+    // Heights that keep aircraft apart. In a search each has its own, all the way
+    // home: only the one making the supply drop leaves it.
     const double level = sep.verticalBuffer + 10.0;
-    auto searchAlt = [&](const Agent& a) { return m.search.altitude + level * (a.id % 3); };  // neighbours differ
-    auto homeward = [&](const Agent& a) { return search ? a.home + Vec3{0.0, 0.0, level * a.id} : a.home; };
+    auto searchAlt = [&](const Agent& a) { return m.search.altitude + level * a.id; };
+    auto homeward = [&](const Agent& a) { return search && !a.claims ? Vec3{a.home.x, a.home.y, searchAlt(a)} : a.home; };
     auto route = [&](const Agent& a) {
         std::vector<Waypoint> wps;
         // Strips: in at the nearer end, out at the other. One already under
@@ -756,7 +757,7 @@ TeamResult TeamSimulation::run() {
                 events.push_back({t, "search", "Not a " + subject + ": ruled out"});
                 return backToSearch();
             }
-            if (circles < 1.0 || (tr.evidence < kSureEvidence && circles < kMaxCircles)) return true;
+            if (circles < kMinCircles || (tr.evidence < kSureEvidence && circles < kMaxCircles)) return true;
             a.found = a.claims = true;
             a.site = spot;
             events.push_back({t, "search", (subject == "campsite" ? "Campsite" : "Hiker") + std::string(" confirmed: starting the supply run")});
@@ -837,7 +838,7 @@ TeamResult TeamSimulation::run() {
             for (char d : a->done) allDone = allDone && d;
             if (a->found) allDone = a->delivered;
             // A holding stack: each aircraft circles at its own altitude.
-            navigator.setStandBy(!allDone, a->home.z + level * a->id);
+            navigator.setStandBy(!allDone, search ? homeward(*a).z : a->home.z + level * a->id);
             if (!a->available()) return;
 
             // Teammates: in contact, and still working on targets?
@@ -1003,6 +1004,17 @@ TeamResult TeamSimulation::run() {
                 if (j != a->id && t - a->peers[static_cast<std::size_t>(j)].lastRx <= 1.0) heard |= 1u << j;
             }
             frame.heard = heard;
+
+            // Going down for the supply run: stay level until teammates below are well clear.
+            if (a->claims && sep.enabled && navigator.mode() != FlightMode::Glide) {
+                for (int j = 0; j < n; ++j) {
+                    const Peer& p = a->peers[static_cast<std::size_t>(j)];
+                    if (j == a->id || !p.airborne || t - p.heard > cc.lostAfter) continue;
+                    const Vec3 q = predicted(p, t);
+                    const bool between = q.z < nav.pos.z && q.z > tg.altitude;
+                    if (between && dist2(q, nav.pos) < 5.0 * sep.minDistance) tg.altitude = std::max(tg.altitude, q.z + level);
+                }
+            }
 
             if (sep.enabled && navigator.mode() != FlightMode::Glide) {
                 double soonest = std::numeric_limits<double>::infinity();
