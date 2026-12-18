@@ -67,6 +67,8 @@ MissionSpec MissionSpec::searchDemo(int n) {
     MissionSpec m = teamDemo(n);
     m.name = "Search and supply drop";
     m.search.enabled = true;
+    m.search.trees = 0.3;
+    m.search.lookalikes = 5;
     m.windSpeed = 5.0;
     m.windFromDeg = 250.0;
     m.sim.environment.gustSigma = 1.0;
@@ -286,6 +288,8 @@ MissionSpec parseMission(const std::string& text) {
         m.search.subject = sv->string("subject", m.search.subject);
         m.search.altitude = sv->number("altitude", m.search.altitude);
         m.search.dropAltitude = sv->number("dropAltitude", m.search.dropAltitude);
+        m.search.trees = sv->number("trees", m.search.trees);
+        m.search.lookalikes = static_cast<int>(sv->number("lookalikes", m.search.lookalikes));
     }
 
     if (const JsonValue* tv = root.get("team"); tv && tv->type != JsonValue::Type::Null) {
@@ -379,6 +383,8 @@ MissionSpec parseMission(const std::string& text) {
         require(s.subject == "hiker" || s.subject == "campsite", "search subject must be \"hiker\" or \"campsite\"");
         require(s.altitude >= 100.0 && s.altitude <= 1000.0, "search altitude must be 100-1000 m");
         require(s.dropAltitude >= 40.0 && s.dropAltitude <= 300.0, "search dropAltitude must be 40-300 m");
+        require(s.trees >= 0.0 && s.trees <= 0.8, "search trees must be 0-0.8");
+        require(s.lookalikes >= 0 && s.lookalikes <= 30, "search lookalikes must be 0-30");
         require(m.waypoints.size() >= 3, "a search area needs at least three corners");
         double area = 0.0;
         for (std::size_t i = 0; i < m.waypoints.size(); ++i) {
@@ -492,7 +498,8 @@ std::string missionToJson(const MissionSpec& m, int indent) {
     o << i1 << "]";
     if (m.search.enabled) {
         o << ",\n" << i1 << "\"search\": {\"subject\": \"" << m.search.subject << "\", \"altitude\": " << m.search.altitude
-          << ", \"dropAltitude\": " << m.search.dropAltitude << "}";
+          << ", \"dropAltitude\": " << m.search.dropAltitude
+          << ", \"trees\": " << m.search.trees << ", \"lookalikes\": " << m.search.lookalikes << "}";
     }
     if (!m.team.vehicles.empty()) {
         const TeamSpec& t = m.team;

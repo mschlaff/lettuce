@@ -90,6 +90,7 @@ void Simulation::begin(std::ostream* csv) {
 // Where to point for a target: the best estimate once there are a few
 // sightings, otherwise the cue.
 Vec3 Simulation::aimPoint(int target) const {
+    if (spotChance_) return {searchSpot_.x, searchSpot_.y, cfg_.camera.groundAlt};
     const TargetTrack& tr = tracks_[static_cast<std::size_t>(target)];
     const Vec3& cue = cues_[static_cast<std::size_t>(target)];
     const double ground = cfg_.camera.groundAlt;
@@ -98,7 +99,7 @@ Vec3 Simulation::aimPoint(int target) const {
 
 // Once per camera frame: the target being flown to, or -1.
 void Simulation::chooseAim() {
-    if (spotSize_ > 0.0) {
+    if (spotChance_) {
         lastAim_ = searchAim_;
         return;
     }
@@ -222,7 +223,7 @@ int Simulation::detectTargets(const NavState& nav) {
         if (!projectToPixel(cc, s.pos, camTrue, truth_[i], px)) continue;
         const double range = (truth_[i] - s.pos).norm();
         if (range > cc.maxRange) continue;
-        if (spotSize_ > 0.0 && cameraRng_.uniform() >= spotChance(spotSize_ * focalPx(cc) / range)) continue;
+        if (spotChance_ && cameraRng_.uniform() >= spotChance_(i, s.pos)) continue;
         const double du = cameraRng_.gaussian();
         const double dv = cameraRng_.gaussian();
         px.u += cc.pixelSigma * du;
@@ -234,6 +235,7 @@ int Simulation::detectTargets(const NavState& nav) {
         // Ground error ~ slant^2 / height per radian of pointing error.
         const double sigma = slant * slant / height;
         tracks_[i].add(g.x, g.y, 1.0 / (sigma * sigma));
+        if (spotChance_) tracks_[i].evidence += (i == 0 ? 1.0 : -1.0) + kLookSigma * cameraRng_.gaussian();
         ++seen;
     }
     return seen;

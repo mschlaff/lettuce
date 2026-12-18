@@ -120,6 +120,7 @@ std::vector<Vec3> cameraTruth(const std::vector<Vec3>& cues, const CameraConfig&
 struct TargetTrack {
     double sumW = 0.0, sumE = 0.0, sumN = 0.0;
     int sightings = 0;
+    double evidence = 0.0;  // searches: for (+) or against (-) this being the hiker
     void add(double e, double n, double w) {
         sumW += w;
         sumE += w * e;

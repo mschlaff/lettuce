@@ -331,7 +331,8 @@
     m.search = null;
     if (input.search !== undefined && input.search !== null) {
       const sv = sec(input, "search");
-      m.search = { subject: str(sv, "subject", "hiker"), altitude: num(sv, "altitude", 250), dropAltitude: num(sv, "dropAltitude", 60) };
+      m.search = { subject: str(sv, "subject", "hiker"), altitude: num(sv, "altitude", 250), dropAltitude: num(sv, "dropAltitude", 60),
+        trees: num(sv, "trees", 0), lookalikes: Math.trunc(num(sv, "lookalikes", 0)) };
     }
     if (m.team && m.team.vehicles.length >= 2) {
       for (const ft of m.faults) req(ft.vehicle >= 1 && ft.vehicle <= m.team.vehicles.length, "a fault's vehicle must be one of the team's aircraft");
@@ -375,6 +376,8 @@
       req(q.subject === "hiker" || q.subject === "campsite", 'search subject must be "hiker" or "campsite"');
       req(q.altitude >= 100 && q.altitude <= 1000, "search altitude must be 100-1000 m");
       req(q.dropAltitude >= 40 && q.dropAltitude <= 300, "search dropAltitude must be 40-300 m");
+      req(q.trees >= 0 && q.trees <= 0.8, "search trees must be 0-0.8");
+      req(q.lookalikes >= 0 && q.lookalikes <= 30, "search lookalikes must be 0-30");
       req(ps.length >= 3, "a search area needs at least three corners");
       const area = ps.reduce((s, a, i) => { const b = ps[(i + 1) % ps.length]; return s + 0.5 * (a.e * b.n - b.e * a.n); }, 0.0);
       req(Math.abs(area) >= 10000, "the search area is too small (under 1 hectare)");
@@ -965,7 +968,7 @@
       return { x: q.x + c.cueSigma * de, y: q.y + c.cueSigma * dn, z: GROUND_ALT };
     });
   }
-  const newTrack = () => ({ sumW: 0.0, sumE: 0.0, sumN: 0.0, sightings: 0 });
+  const newTrack = () => ({ sumW: 0.0, sumE: 0.0, sumN: 0.0, sightings: 0, evidence: 0.0 });
   function summarizeTracks(cues, truth, tracks) {
     return cues.map((q, i) => {
       const l = { cue: q, truth: truth[i], located: false, sightings: 0, error: 0.0,
@@ -1108,18 +1111,19 @@
     const cameraEvery = Math.max(1, Math.round(1.0 / (controlDt * cc.rateHz)));
     const cam = { pan: 0.0, tilt: 0.0, roll: 0.0, aim: -1, seen: 0 };
     let lastAim = -1;
-    let spotSize = 0.0, searchAim = -1;   // search missions (mirrors Simulation::setSearchTarget, lookAt, lookAhead)
+    let spotChance = null, searchAim = -1, searchSpot = null;   // search missions (mirrors Simulation::setSearchTargets, lookAt, lookAhead)
     // Gimbal stabilization (mirrors Simulation::stepGimbal).
     let gimbalReady = false, heldAim = -1;
     let gyroPrev = null, gimbalAtt = null, aimRel = null;
     const los = { az: 0.0, el: 0.0, azRate: 0.0, elRate: 0.0 };
     const swing = { t: 0.0, len: 0.0, az: 0.0, el: 0.0, azRate: 0.0, elRate: 0.0 };
     const aimPoint = (j) => {
+      if (spotChance) return { x: searchSpot.x, y: searchSpot.y, z: GROUND_ALT };
       const tr = tracks[j], cue = cues[j];
       return tr.sightings >= 5 ? { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: GROUND_ALT } : { x: cue.x, y: cue.y, z: GROUND_ALT };
     };
     function chooseAim() {
-      if (spotSize > 0.0) { lastAim = searchAim; return; }
+      if (spotChance) { lastAim = searchAim; return; }
       let aim = -1;
       const wi = nav.index;
       if (nav.mode === MODE.Mission && wi < nav.wps.length) {
@@ -1224,7 +1228,7 @@
         if (!px) continue;
         const range = vnorm(vsub(truth[j], s));
         if (range > cc.maxRange) continue;
-        if (spotSize > 0.0 && cameraRng.uniform() >= spotChance(spotSize * focalPx(cc) / range)) continue;
+        if (spotChance && cameraRng.uniform() >= spotChance(j, s)) continue;
         const du = cameraRng.gaussian();
         const dv = cameraRng.gaussian();
         px.u += cc.pixelSigma * du;
@@ -1238,6 +1242,7 @@
         const w = 1.0 / (sigma * sigma);
         const tr = tracks[j];
         tr.sumW += w; tr.sumE += w * g.x; tr.sumN += w * g.y; ++tr.sightings;
+        if (spotChance) tr.evidence += (j === 0 ? 1.0 : -1.0) + LOOK_SIGMA * cameraRng.gaussian();
         ++seen;
       }
       cam.aim = lastAim; cam.seen = seen;
@@ -1249,8 +1254,8 @@
       linkOk: () => !linkLost,
       state: () => s,
       setCameraTargets(c, t) { cues = c; truth = t; tracks = cues.map(newTrack); },
-      setSearchTarget(where, size) { flight.setCameraTargets([where], [where]); spotSize = size; },
-      lookAt(where) { cues = [where]; searchAim = 0; },
+      setSearchTargets(where, chance) { flight.setCameraTargets(where, where); spotChance = chance; },
+      lookAt(target, where) { searchAim = target; searchSpot = where; },
       lookAhead() { searchAim = -1; },
       cameraTracks: () => tracks,
       cameraCues: () => cues,
@@ -1475,6 +1480,7 @@
   // Search and supply drop. Mirrors search.hpp / search.cpp: see there for how it works.
   const SPOT_SIGHTINGS = 3, MAX_DROP_MISS = 20.0, DROP_RUN_IN = 1600.0, DROP_RUN_OUT = 600.0, WIND_AVERAGE_TAU = 30.0;
   const STRIP_OVERLAP = 0.8, CHUTE_DELAY = 1.0, FREE_FALL_SPEED = 50.0, CHUTE_SPEED = 6.0, PREDICT_DT = 0.01;
+  const LOOK_SIGMA = 3.0, SURE_EVIDENCE = 20.7, MAX_CIRCLES = 3.0, SAME_PLACE = 40.0, SECTORS = 16, CANOPY_GAP = 0.4;
   const vfov = (c) => 2.0 * Math.atan(Math.tan(deg2rad(c.hfovDeg) / 2.0) * c.heightPx / c.widthPx);
   const searchSwath = (c, altitude) => 2.0 * ((altitude - GROUND_ALT) / Math.sin(deg2rad(IDLE_DEPRESSION_DEG))) * Math.tan(deg2rad(c.hfovDeg) / 2.0);
   const searchLookAhead = (c, altitude) => (altitude - GROUND_ALT) / Math.tan(deg2rad(IDLE_DEPRESSION_DEG) + vfov(c) / 2.0);
@@ -1482,16 +1488,15 @@
     loE: Math.min(...ps.map((w) => w.e)), hiE: Math.max(...ps.map((w) => w.e)),
     loN: Math.min(...ps.map((w) => w.n)), hiN: Math.max(...ps.map((w) => w.n)),
   });
-  function searchStrips(m) {
+  function addSweep(m, sweep, strips) {
     const ps = m.waypoints, { loE, hiE, loN, hiN } = areaBounds(ps);
-    const north = hiN - loN >= hiE - loE;
+    const north = (hiN - loN >= hiE - loE) === (sweep === 0);
     const loV = north ? loE : loN, hiV = north ? hiE : hiN;
     const alt = m.search.altitude, look = searchLookAhead(m.camera, alt);
     const speed = m.aircraft.cruiseSpeed;
     const radius = speed * speed / (GRAVITY * Math.tan(0.8 * deg2rad(m.aircraft.maxBankDeg)));
     const n = Math.max(1, Math.ceil((hiV - loV) / (STRIP_OVERLAP * searchSwath(m.camera, alt))));
     const width = (hiV - loV) / n;
-    const strips = [];
     for (let i = 0; i < n; ++i) {
       const v0 = loV + i * width, v1 = v0 + width;
       let lo = 1e18, hi = -1e18;
@@ -1511,8 +1516,13 @@
       hi += look + radius;
       const a = north ? { x: v, y: lo, z: alt } : { x: lo, y: v, z: alt };
       const b = north ? { x: v, y: hi, z: alt } : { x: hi, y: v, z: alt };
-      strips.push({ a, b, mid: { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, z: (a.z + b.z) * 0.5 } });
+      strips.push({ a, b, mid: { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, z: (a.z + b.z) * 0.5 }, sweep });
     }
+  }
+  function searchStrips(m) {
+    const strips = [];
+    addSweep(m, 0, strips);
+    addSweep(m, 1, strips);
     return strips;
   }
   function insideArea(ps, e, n) {
@@ -1523,18 +1533,44 @@
     }
     return isIn;
   }
-  function searchTruth(m) {
+  function searchScene(m) {
     const ps = m.waypoints, { loE, hiE, loN, hiN } = areaBounds(ps);
+    const width = hiE - loE, height = hiN - loN;
     const rng = new Rng((m.sensors.seed ^ 0x5EA2C4) | 0);
-    for (let i = 0; i < 1000; ++i) {
-      const e = loE + (hiE - loE) * rng.uniform();
-      const n = loN + (hiN - loN) * rng.uniform();
-      if (insideArea(ps, e, n)) return { x: e, y: n, z: GROUND_ALT };
+    const somewhere = () => {
+      for (let i = 0; i < 1000; ++i) {
+        const e = loE + width * rng.uniform();
+        const n = loN + height * rng.uniform();
+        if (insideArea(ps, e, n)) return { x: e, y: n, z: GROUND_ALT };
+      }
+      return { x: ps[0].e, y: ps[0].n, z: GROUND_ALT };
+    };
+    const s = { size: m.search.subject === "campsite" ? 3.0 : 1.7, objects: [somewhere()], woods: [], canopy: [] };
+    let left = -Math.log(1.0 - m.search.trees) * width * height;
+    while (left > 1e-6) {
+      const r = (0.04 + 0.08 * rng.uniform()) * Math.sqrt(width * height);
+      const e = loE + width * rng.uniform();
+      const n = loN + height * rng.uniform();
+      s.woods.push({ e, n, r });
+      left -= PI * r * r;
     }
-    return { x: ps[0].e, y: ps[0].n, z: GROUND_ALT };
+    for (let i = 0; i < m.search.lookalikes; ++i) s.objects.push(somewhere());
+    for (const o of s.objects) {
+      const under = s.woods.some((w) => (o.x - w.e) * (o.x - w.e) + (o.y - w.n) * (o.y - w.n) <= w.r * w.r);
+      const open = [];
+      if (under) for (let k = 0; k < SECTORS; ++k) open.push(rng.uniform());
+      s.canopy.push(open);
+    }
+    return s;
   }
-  const subjectSize = (subject) => (subject === "campsite" ? 3.0 : 1.7);
-  const spotChance = (pixels) => clamp((pixels - 4.0) / 40.0, 0.0, 1.0);
+  function sceneSpotChance(s, c, i, from) {
+    const d = vsub(from, s.objects[i]), range = vnorm(d), open = s.canopy[i];
+    if (open.length) {
+      const turn = (Math.atan2(d.x, d.y) + PI) / (2.0 * PI);
+      if (open[Math.min(SECTORS - 1, Math.trunc(turn * SECTORS))] >= Math.pow(CANOPY_GAP, range / d.z)) return 0.0;
+    }
+    return clamp((s.size * focalPx(c) / range - 4.0) / 40.0, 0.0, 1.0);
+  }
   function stepPackage(p, wind, dt) {
     const vt = p.age < CHUTE_DELAY ? FREE_FALL_SPEED : CHUTE_SPEED;
     const ax = p.vel.x - wind.x, ay = p.vel.y - wind.y, az = p.vel.z - wind.z;
@@ -1740,7 +1776,16 @@
     const tp = search ? strips.map((s) => s.mid) : m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
     const pins = search ? [] : m.waypoints.map((w) => (w.vehicle || 0) - 1);
     const list = (tasks) => (search ? `${tasks.length === 1 ? "strip" : "strips"} ${tasks.map((t, i) => (i ? (i + 1 === tasks.length ? " and " : ", ") : "") + (t + 1)).join("")}` : listTargets(tasks));
-    const found = { foundAt: -1.0, foundBy: -1, site: { x: 0.0, y: 0.0 }, drops: [] };
+    const found = { foundAt: -1.0, foundBy: -1, site: { x: 0.0, y: 0.0 }, drops: [], ruledOut: [], mistaken: false };
+    const orderStrips = (plan, from) => {
+      const all = [];
+      for (const sweep of [0, 1]) {
+        const part = sweepOrder(plan.filter((t) => strips[t].sweep === sweep), from, tp);
+        if (part.length) from = tp[part[part.length - 1]];
+        all.push(...part);
+      }
+      return all;
+    };
     const rateHz = opts.replayRateHz || 10;
 
     const res = {
@@ -1761,15 +1806,16 @@
         id: i, name: v.name, flight, rec, home: { x: v.e, y: v.n, z: v.alt }, homeSpeed: v.speed, headingDeg: v.headingDeg,
         plan: [], done: new Array(nt).fill(0), peers: [], orphanSince: new Array(nt).fill(-1.0), lastIndex: 0,
         nav: null, navValid: false, avoiding: false, avoidUntil: -1.0, avoidSign: 1.0, avoidClimb: 0.0, avoidAlt: 0.0, briefed: false,
-        job: "sweep", found: false, delivered: false, claims: false, stoodDown: false, site: null, circled: 0.0, lastBearing: 0.0,
+        job: "sweep", found: false, delivered: false, claims: false, stoodDown: false, site: null, circled: 0.0, lastBearing: 0.0, spotted: -1, ruledOut: [],
         wind: { x: 0.0, y: 0.0, z: 0.0 }, runFrom: null, runTo: null,
       };
     });
     // Camera: every aircraft looks for the same targets (one draw for the team).
-    const camCues = search ? [searchTruth(m)] : m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
+    const scene = search ? searchScene(m) : null;
+    const camCues = search ? scene.objects : m.waypoints.map((w) => ({ x: w.e, y: w.n, z: w.alt }));
     const camTruth = search ? camCues : cameraTruth(camCues, m.camera, m.sensors.seed);
     for (const a of agents) {
-      if (search) a.flight.setSearchTarget(camTruth[0], subjectSize(search.subject));
+      if (search) a.flight.setSearchTargets(camTruth, (i, from) => sceneSpotChance(scene, m.camera, i, from));
       else a.flight.setCameraTargets(camCues, camTruth);
     }
     const available = (a) => !a.flight.finished && (a.flight.nav.mode === MODE.Mission || a.flight.nav.mode === MODE.Hold);
@@ -1822,12 +1868,17 @@
     {
       const bidders = agents.map((a) => ({ start: a.home, home: a.home, plan: [], id: a.id }));
       if (search) {
-        const first = strips[0].mid, last = strips[nt - 1].mid, ax = last.x - first.x, ay = last.y - first.y;
-        const along = (b) => b.home.x * ax + b.home.y * ay;
-        bidders.slice().sort((x, y) => along(x) - along(y)).forEach((b, k) => {
-          for (let t = Math.floor(k * nt / n); t < Math.floor((k + 1) * nt / n); ++t) b.plan.push(t);
-          b.plan = sweepOrder(b.plan, b.home, tp);
-        });
+        for (let sweep = 0, first = 0; first < nt; ++sweep) {
+          let end = first;
+          while (end < nt && strips[end].sweep === sweep) ++end;
+          const ax = tp[end - 1].x - tp[first].x, ay = tp[end - 1].y - tp[first].y, count = end - first;
+          const along = (b) => b.home.x * ax + b.home.y * ay;
+          bidders.slice().sort((x, y) => along(x) - along(y)).forEach((b, k) => {
+            for (let t = Math.floor(k * count / n); t < Math.floor((k + 1) * count / n); ++t) b.plan.push(first + t);
+          });
+          first = end;
+        }
+        for (const b of bidders) b.plan = orderStrips(b.plan, b.home);
       } else {
         planTeam(bidders, tp, pins);
       }
@@ -1874,25 +1925,44 @@
       const k = t > 0.0 ? (1.0 / m.sim.physicsHz) * m.sim.controlDivider / WIND_AVERAGE_TAU : 1.0;
       a.wind = { x: a.wind.x + (nav.windE - a.wind.x) * k, y: a.wind.y + (nav.windN - a.wind.y) * k, z: 0.0 };
       if (!a.found) {
-        const tr = a.flight.cameraTracks()[0];
-        if (tr.sightings < (a.plan.length ? SPOT_SIGHTINGS : 1)) return false;
+        const tracks = a.flight.cameraTracks();
+        const ruledOut = (tr) => a.ruledOut.some((p) => dist2(p, { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW }) < SAME_PLACE);
+        const circling = a.job === "confirm", need = a.plan.some((k) => strips[k].sweep === 0) ? SPOT_SIGHTINGS : 1;
+        let spotted = circling && !ruledOut(tracks[a.spotted]) ? a.spotted : -1;
+        if (spotted < 0) spotted = tracks.findIndex((tr) => tr.sightings >= need && !ruledOut(tr));
+        const backToSearch = () => {
+          a.job = "sweep";
+          navigator.orbit = null;
+          a.flight.lookAhead();
+          return false;
+        };
+        if (spotted < 0) return circling ? backToSearch() : false;
+        const tr = tracks[spotted];
         const spot = { x: tr.sumE / tr.sumW, y: tr.sumN / tr.sumW, z: searchAlt(a) };
         const bearing = Math.atan2(nav.x - spot.x, nav.y - spot.y);
-        if (a.job !== "confirm") {
+        if (!circling || spotted !== a.spotted) {
           a.job = "confirm";
+          a.spotted = spotted;
           a.circled = 0.0;
-          a.flight.lookAt(spot);
-          say(`Possible ${search.subject} spotted: circling to confirm`);
+          say(`Possible ${search.subject} spotted: circling to check`);
         } else if (dist2(nav, spot) < 1.5 * m.guidance.loiterRadius) {
           a.circled += wrapPi(bearing - a.lastBearing);
         }
         a.lastBearing = bearing;
+        a.flight.lookAt(spotted, spot);
         navigator.orbit = { x: spot.x, y: spot.y, z: spot.z, speed: cruise };
-        if (a.circled < 2.0 * PI) return true;
+        const circles = a.circled / (2.0 * PI);
+        if (tr.evidence <= -SURE_EVIDENCE || (circles >= MAX_CIRCLES && tr.evidence < 0.0)) {
+          a.ruledOut.push({ x: spot.x, y: spot.y });
+          found.ruledOut.push({ t, by: a.id, e: spot.x, n: spot.y });
+          say(`Not a ${search.subject}: ruled out`);
+          return backToSearch();
+        }
+        if (circles < 1.0 || (tr.evidence < SURE_EVIDENCE && circles < MAX_CIRCLES)) return true;
         a.found = a.claims = true;
         a.site = spot;
         say(`${search.subject === "campsite" ? "Campsite" : "Hiker"} confirmed: starting the supply run`);
-        if (found.foundAt < 0.0) { found.foundAt = t; found.foundBy = a.id; found.site = spot; }
+        if (found.foundAt < 0.0) { found.foundAt = t; found.foundBy = a.id; found.site = spot; found.mistaken = spotted !== 0; }
         startRun(a, nav, navigator);
         return true;
       }
@@ -1920,7 +1990,7 @@
       }
       if (!a.claims || navigator.mode !== MODE.Mission || navigator.index === 0) return true;
       if (navigator.index === 1) {
-        a.flight.lookAt(a.site);
+        a.flight.lookAt(0, a.site);
         const ue = (a.runTo.x - a.runFrom.x) / (DROP_RUN_IN + DROP_RUN_OUT), un = (a.runTo.y - a.runFrom.y) / (DROP_RUN_IN + DROP_RUN_OUT);
         if ((nav.x - a.site.x) * ue + (nav.y - a.site.y) * un < -200.0) return true;
         const vel = { x: nav.velE, y: nav.velN, z: nav.airspeed * Math.sin(nav.gamma) };
@@ -2041,7 +2111,7 @@
         }
         if (changed) {
           if (search) {
-            a.plan = sweepOrder(a.plan, nav, tp);
+            a.plan = orderStrips(a.plan, nav);
           } else {
             const mine = { start: nav, home: a.home, plan: a.plan, id: a.id };
             improveRoute(mine, tp);
@@ -2157,7 +2227,7 @@
         const msgs = agents.map((a) => ({
           pos: { x: a.nav.x, y: a.nav.y, z: a.nav.z }, velE: a.nav.velE, velN: a.nav.velN, velU: a.nav.airspeed * Math.sin(a.nav.gamma),
           mode: a.flight.nav.mode, available: available(a), airborne: !a.flight.finished, plan: a.plan.slice(), done: a.done.slice(),
-          found: a.found, delivered: a.delivered, claims: a.claims, site: a.site,
+          found: a.found, delivered: a.delivered, claims: a.claims, site: a.site, ruledOut: a.ruledOut.slice(),
         }));
         for (let from = 0; from < n; ++from) {
           const src = agents[from];
@@ -2179,6 +2249,7 @@
             p.claims = msg.claims;
             if (msg.found && !dst.found) { dst.found = true; dst.site = msg.site; }
             if (msg.delivered) dst.delivered = true;
+            for (const p of msg.ruledOut) if (!dst.ruledOut.some((q) => dist2(p, q) < SAME_PLACE)) dst.ruledOut.push(p);
             setDue(p, t);
             for (let ti = 0; ti < msg.done.length; ++ti) if (msg.done[ti]) dst.done[ti] = 1;
           }
@@ -2242,12 +2313,13 @@
     }
     const allVisited = res.visited === nt;
     const drop = found.drops[0];
-    const complete = search ? !!drop && drop.landedAt >= 0.0 : allVisited;
+    const complete = search ? !!drop && drop.landedAt >= 0.0 && !found.mistaken : allVisited;
     const success = complete && results.every((r) => r.outcome !== "crashed" && r.outcome !== "timeLimit");
     let outcomeText;
     if (search) {
       const who = search.subject === "campsite" ? "Campsite" : "Hiker";
       outcomeText = found.foundAt < 0.0 ? `${who} not found: searched ${res.visited} of ${nt} strips`
+        : found.mistaken ? `Fooled by a lookalike at ${clockText(found.foundAt)}: ${who.toLowerCase()} not found`
         : !complete ? `${who} found at ${clockText(found.foundAt)}, but no supplies delivered`
         : `${who} found at ${clockText(found.foundAt)}, supplies landed ${Math.round(drop.miss)} m away at ${clockText(drop.landedAt)}`;
     } else if (allVisited) {
@@ -2278,6 +2350,8 @@
       search: {
         subject: search.subject, foundAt: r2(found.foundAt), foundBy: found.foundBy, siteE: r2(found.site.x), siteN: r2(found.site.y),
         strips: strips.map((s) => [r2(s.a.x), r2(s.a.y), r2(s.b.x), r2(s.b.y)]),
+        woods: scene.woods.map((w) => [r2(w.e), r2(w.n), r2(w.r)]),
+        ruledOut: found.ruledOut.map((q) => ({ t: r2(q.t), by: q.by, e: r2(q.e), n: r2(q.n) })), mistaken: found.mistaken,
         drops: found.drops.map((d) => ({ by: d.by, releasedAt: r2(d.releasedAt), landedAt: r2(d.landedAt), miss: r2(d.miss),
           path: d.path.map(([pt, q]) => [r2(pt), r2(q.x), r2(q.y), r2(q.z)]) })),
       },
@@ -2374,7 +2448,7 @@
   function searchDemo(nVehicles = 1) {
     const m = teamDemo(nVehicles);
     m.name = "Search and supply drop";
-    m.search = { subject: "hiker", altitude: 250, dropAltitude: 60 };
+    m.search = { subject: "hiker", altitude: 250, dropAltitude: 60, trees: 0.3, lookalikes: 5 };
     m.wind = { speed: 5, fromDeg: 250 };
     m.environment.gustSigma = 1;
     m.waypoints = [[-600, 1200], [-300, 2700], [900, 2900], [1100, 1200]].map(([e, n]) => ({ e, n, alt: 100, speed: 30 }));

@@ -192,7 +192,17 @@ void writeTeamReplay(std::ostream& out, const MissionSpec& mission, const TeamRe
             const Strip& q = s.strips[i];
             out << (i ? ", " : "") << "[" << q.a.x << ", " << q.a.y << ", " << q.b.x << ", " << q.b.y << "]";
         }
-        out << "], \"drops\": [";
+        out << "], \"woods\": [";
+        for (std::size_t i = 0; i < s.scene.woods.size(); ++i) {
+            const Wood& w = s.scene.woods[i];
+            out << (i ? ", " : "") << "[" << w.e << ", " << w.n << ", " << w.r << "]";
+        }
+        out << "], \"ruledOut\": [";
+        for (std::size_t i = 0; i < s.ruledOut.size(); ++i) {
+            const RuledOut& q = s.ruledOut[i];
+            out << (i ? ", " : "") << "{\"t\": " << q.time << ", \"by\": " << q.by << ", \"e\": " << q.pos.x << ", \"n\": " << q.pos.y << "}";
+        }
+        out << "], \"mistaken\": " << (s.mistaken ? "true" : "false") << ", \"drops\": [";
         for (std::size_t i = 0; i < s.drops.size(); ++i) {
             const SupplyDrop& d = s.drops[i];
             out << (i ? ", " : "") << "{\"by\": " << d.by << ", \"releasedAt\": " << d.releasedAt << ", \"landedAt\": " << d.landedAt

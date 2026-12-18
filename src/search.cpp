@@ -13,6 +13,8 @@ constexpr double kChuteDelay = 1.0;      // s
 constexpr double kFreeFallSpeed = 50.0;  // m/s, terminal speed before the parachute opens
 constexpr double kChuteSpeed = 6.0;      // m/s, and under it
 constexpr double kPredictDt = 0.01;      // s
+constexpr int kSectors = 16;             // directions trees hide things from, or not
+constexpr double kCanopyGap = 0.4;       // share of the ground visible through trees from straight above
 
 double vfov(const CameraConfig& c) {
     return 2.0 * std::atan(std::tan(deg2rad(c.hfovDeg) / 2.0) * c.heightPx / c.widthPx);
@@ -28,24 +30,31 @@ double searchLookAhead(const CameraConfig& c, double altitude) {
     return (altitude - c.groundAlt) / std::tan(deg2rad(kIdleDepressionDeg) + vfov(c) / 2.0);
 }
 
-std::vector<Strip> searchStrips(const MissionSpec& m) {
-    const std::vector<Waypoint>& ps = m.waypoints;
-    double loE = ps[0].pos.x, hiE = loE, loN = ps[0].pos.y, hiN = loN;
+struct Bounds {
+    double loE, hiE, loN, hiN;
+};
+static Bounds bounds(const std::vector<Waypoint>& ps) {
+    Bounds b{ps[0].pos.x, ps[0].pos.x, ps[0].pos.y, ps[0].pos.y};
     for (const Waypoint& w : ps) {
-        loE = std::min(loE, w.pos.x);
-        hiE = std::max(hiE, w.pos.x);
-        loN = std::min(loN, w.pos.y);
-        hiN = std::max(hiN, w.pos.y);
+        b.loE = std::min(b.loE, w.pos.x);
+        b.hiE = std::max(b.hiE, w.pos.x);
+        b.loN = std::min(b.loN, w.pos.y);
+        b.hiN = std::max(b.hiN, w.pos.y);
     }
-    // Strips run along the longer side (fewer turns). u runs along a strip, v across.
-    const bool north = hiN - loN >= hiE - loE;
+    return b;
+}
+
+static void addSweep(const MissionSpec& m, int sweep, std::vector<Strip>& strips) {
+    const std::vector<Waypoint>& ps = m.waypoints;
+    const auto [loE, hiE, loN, hiN] = bounds(ps);
+    // Strips run along the longer side first (fewer turns). u runs along a strip, v across.
+    const bool north = (hiN - loN >= hiE - loE) == (sweep == 0);
     const double loV = north ? loE : loN, hiV = north ? hiE : hiN;
     const double alt = m.search.altitude, look = searchLookAhead(m.sim.camera, alt);
     const double speed = m.aircraft.cruiseSpeed;
     const double radius = speed * speed / (kGravity * std::tan(0.8 * m.aircraft.maxBankRad));
     const int n = std::max(1, static_cast<int>(std::ceil((hiV - loV) / (kStripOverlap * searchSwath(m.sim.camera, alt)))));
     const double width = (hiV - loV) / n;
-    std::vector<Strip> strips;
     for (int i = 0; i < n; ++i) {
         // How far the area reaches along this strip: its edges, cut off at the strip's sides.
         const double v0 = loV + i * width, v1 = v0 + width;
@@ -74,8 +83,15 @@ std::vector<Strip> searchStrips(const MissionSpec& m) {
         s.a = north ? Vec3{v, lo, alt} : Vec3{lo, v, alt};
         s.b = north ? Vec3{v, hi, alt} : Vec3{hi, v, alt};
         s.mid = (s.a + s.b) * 0.5;
+        s.sweep = sweep;
         strips.push_back(s);
     }
+}
+
+std::vector<Strip> searchStrips(const MissionSpec& m) {
+    std::vector<Strip> strips;
+    addSweep(m, 0, strips);
+    addSweep(m, 1, strips);
     return strips;
 }
 
@@ -88,27 +104,55 @@ bool insideArea(const std::vector<Waypoint>& ps, double e, double n) {
     return in;
 }
 
-Vec3 searchTruth(const MissionSpec& m) {
+SearchScene searchScene(const MissionSpec& m) {
     const std::vector<Waypoint>& ps = m.waypoints;
-    double loE = ps[0].pos.x, hiE = loE, loN = ps[0].pos.y, hiN = loN;
-    for (const Waypoint& w : ps) {
-        loE = std::min(loE, w.pos.x);
-        hiE = std::max(hiE, w.pos.x);
-        loN = std::min(loN, w.pos.y);
-        hiN = std::max(hiN, w.pos.y);
-    }
+    const auto [loE, hiE, loN, hiN] = bounds(ps);
+    const double width = hiE - loE, height = hiN - loN;
     Rng rng(m.sim.sensors.seed ^ 0x5EA2C4u);
-    for (int i = 0; i < 1000; ++i) {
-        const double e = loE + (hiE - loE) * rng.uniform();
-        const double n = loN + (hiN - loN) * rng.uniform();
-        if (insideArea(ps, e, n)) return {e, n, m.sim.camera.groundAlt};
+    auto somewhere = [&, loE = loE, loN = loN]() {
+        for (int i = 0; i < 1000; ++i) {
+            const double e = loE + width * rng.uniform();
+            const double n = loN + height * rng.uniform();
+            if (insideArea(ps, e, n)) return Vec3{e, n, m.sim.camera.groundAlt};
+        }
+        return Vec3{ps[0].pos.x, ps[0].pos.y, m.sim.camera.groundAlt};  // a sliver of an area: a corner of it
+    };
+    SearchScene s;
+    s.size = m.search.subject == "campsite" ? 3.0 : 1.7;
+    s.objects.push_back(somewhere());
+    // Randomly placed patches overlap: this much total area leaves 1 - trees of the ground open.
+    double left = -std::log(1.0 - m.search.trees) * width * height;
+    while (left > 1e-6) {
+        const double r = (0.04 + 0.08 * rng.uniform()) * std::sqrt(width * height);
+        const double e = loE + width * rng.uniform();
+        const double n = loN + height * rng.uniform();
+        s.woods.push_back({e, n, r});
+        left -= kPi * r * r;
     }
-    return {ps[0].pos.x, ps[0].pos.y, m.sim.camera.groundAlt};  // a sliver of an area: a corner of it
+    for (int i = 0; i < m.search.lookalikes; ++i) s.objects.push_back(somewhere());
+    for (const Vec3& o : s.objects) {
+        std::vector<double> open;
+        for (const Wood& w : s.woods) {
+            if (open.empty() && (o.x - w.e) * (o.x - w.e) + (o.y - w.n) * (o.y - w.n) <= w.r * w.r) {
+                for (int k = 0; k < kSectors; ++k) open.push_back(rng.uniform());
+            }
+        }
+        s.canopy.push_back(open);
+    }
+    return s;
 }
 
-double subjectSize(const std::string& subject) { return subject == "campsite" ? 3.0 : 1.7; }
-
-double spotChance(double pixels) { return clamp((pixels - 4.0) / 40.0, 0.0, 1.0); }
+double SearchScene::spotChance(const CameraConfig& c, std::size_t i, const Vec3& from) const {
+    const Vec3 d = from - objects[i];
+    const double range = d.norm();
+    if (!canopy[i].empty()) {
+        const double turn = (std::atan2(d.x, d.y) + kPi) / (2.0 * kPi);
+        const int k = std::min(kSectors - 1, static_cast<int>(turn * kSectors));
+        // A longer path through the leaves at a shallower angle leaves fewer gaps.
+        if (canopy[i][static_cast<std::size_t>(k)] >= std::pow(kCanopyGap, range / d.z)) return 0.0;
+    }
+    return clamp((size * focalPx(c) / range - 4.0) / 40.0, 0.0, 1.0);
+}
 
 void Package::step(const Vec3& wind, double dt) {
     const double vt = age < kChuteDelay ? kFreeFallSpeed : kChuteSpeed;

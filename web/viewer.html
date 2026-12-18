@@ -226,6 +226,9 @@
   .key .sw.tgt { width: 10px; height: 10px; border: 0; background: var(--bad); margin: 0 6px; }
   .cam-view { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--ground); border: 1px solid var(--rule); border-radius: 4px; margin: 2px 0 10px; }
   .key .sw.strip { height: 10px; border: 1px dashed var(--plan); background: rgba(143,212,107,.2); }
+  .key .sw.woods { width: 14px; height: 14px; border: 0; border-radius: 50%; background: rgba(38,120,72,.7); margin: 0 4px; }
+  .key .sw.look { width: 7px; height: 7px; border: 1.5px solid var(--dim); margin: 0 6px; }
+  .key .sw.ruled { border: 0; color: var(--caution); font-weight: 700; line-height: 0; text-align: center; }
   .key .sw.chute { width: 14px; height: 8px; border: 0; border-radius: 8px 8px 0 0; background: var(--caution); margin: 0 4px; }
   .key .sw.pin { width: 10px; height: 10px; border: 0; border-radius: 50%; background: var(--caution); margin: 0 6px; }
   .kv dd small { display: block; color: var(--dim); font-size: 13px; }
@@ -380,6 +383,9 @@
           <li id="keyTeam" hidden><span class="sw mate"></span>Teammates</li>
           <li id="keyRadio" hidden><span class="sw radio"></span>Radio contact in the last second</li>
           <li id="keySearch" hidden><span class="sw strip"></span>Ground already searched</li>
+          <li id="keyWoods" hidden><span class="sw woods"></span>Trees</li>
+          <li id="keyLook" hidden><span class="sw look"></span>Lookalike: a rock or stump</li>
+          <li id="keyRuled" hidden><span class="sw ruled">×</span>Checked and ruled out</li>
           <li id="keyDrop" hidden><span class="sw chute"></span>Supplies under parachute</li>
           <li id="keyGhost" hidden><span class="sw ghost"></span><span id="ghostName"></span></li>
           <li id="keyCam"><span class="sw cam"></span>What the camera sees on the ground</li>
@@ -415,10 +421,12 @@
           </label>
         </div>
         <div id="searchFields" hidden>
-          <p class="hint">The waypoints outline the area to search. The aircraft don't know where in it to look: change the hiding place to move the hiker or camp somewhere else.</p>
+          <p class="hint">The waypoints outline the area to search. The aircraft don't know where in it to look: change the hiding place to move them, the trees and the lookalikes (rocks and stumps that look right from afar).</p>
           <div class="fields">
             <label>Search altitude (m) <input type="number" id="sr_altitude" min="100" max="1000" step="10"></label>
             <label>Drop altitude (m) <input type="number" id="sr_dropAltitude" min="40" max="300" step="5"></label>
+            <label>Ground under trees (%) <input type="number" id="sr_trees" min="0" max="80" step="5"></label>
+            <label>Lookalikes <input type="number" id="sr_lookalikes" min="0" max="30" step="1"></label>
             <label class="wide">Hiding place (any whole number) <input type="number" id="sr_seed" min="0" step="1"></label>
           </div>
         </div>
@@ -781,11 +789,11 @@
     { name: "Engine failure: glide home", make: () => {
       const m = Sim.clone(Sim.DEFAULT_MISSION); m.name = "Engine failure";
       m.faults = [{ type: "engineOut", start: 100, duration: 0 }]; return m; } },
-    { name: "Search: 1 aircraft finds a lost hiker, drops supplies", make: () => Sim.searchDemo(1) },
-    { name: "Search: 3 aircraft split the area", make: () => Sim.searchDemo(3) },
+    { name: "Search: 1 aircraft finds a lost hiker, drops supplies", make: () => { const m = Sim.searchDemo(1); m.sensors.seed = 8; return m; } },
+    { name: "Search: 3 aircraft split the area", make: () => { const m = Sim.searchDemo(3); m.sensors.seed = 5; return m; } },
     { name: "Search: the finder's engine fails, a teammate drops", make: () => {
-      const m = Sim.searchDemo(3); m.name = "Search: finder's engine fails";
-      m.faults = [{ type: "engineOut", start: 200, duration: 0, vehicle: 1 }]; return m; } },
+      const m = Sim.searchDemo(3); m.name = "Search: finder's engine fails"; m.sensors.seed = 12;
+      m.faults = [{ type: "engineOut", start: 246, duration: 0, vehicle: 3 }]; return m; } },
     { name: "Team: 3 aircraft share 8 targets", make: () => Sim.teamDemo(3) },
     { name: "Team: engine failure, the others take over", make: () => {
       const m = Sim.teamDemo(3); m.name = "Team: engine failure";
@@ -876,7 +884,7 @@
     }
     $("keyRoute").hidden = !!run.team;
     $("keyTeam").hidden = $("keyRadio").hidden = !several;
-    $("keySearch").hidden = $("keyDrop").hidden = !run.search;
+    for (const id of ["keySearch", "keyDrop", "keyWoods", "keyLook", "keyRuled"]) $(id).hidden = !run.search;
     t = 0; playing = false; updatePlayIcon();
     buildLists();
     fitMission();
@@ -1016,13 +1024,22 @@
   // ================================================================ replay side panels
   // ---- search and supply drop
   const subjectName = (r) => (r.search.subject === "campsite" ? "Campsite" : "Hiker");
-  const targetLabel = (i) => (run.search ? subjectName(run) : run.team ? `T${i + 1}` : `WP${i + 1}`);
+  const foundBy = (time) => run.search.foundAt >= 0 && run.search.foundAt <= time + 1e-6;
+  const ruledOutBy = (time) => run.search.ruledOut.filter((q) => q.t <= time + 1e-6);
+  // In a search, what the aircraft know by now: not which sighting is the real one.
+  function sightingLabel(i) {
+    const tg = run.camera.targets[i];
+    if (i === 0 && foundBy(t) && !run.search.mistaken) return subjectName(run);
+    if (ruledOutBy(t).some((q) => Math.hypot(q.e - tg.trueE, q.n - tg.trueN) < 40)) return "Ruled out";
+    return `Possible ${run.search.subject}`;
+  }
+  const targetLabel = (i) => (run.search ? sightingLabel(i) : run.team ? `T${i + 1}` : `WP${i + 1}`);
   // What a searching aircraft is doing at time t, from its event log.
   function searchActivity() {
     const ev = run.events.filter((e) => e.kind === "search" && e.t <= t + 1e-6).pop();
     if (!ev) return "";
-    if (/^Possible/.test(ev.text)) return "Circling the sighting";
-    return /released|search over/.test(ev.text) ? "" : "Supply run";
+    if (/^Possible/.test(ev.text)) return "Circling a sighting";
+    return /released|search over|ruled out/.test(ev.text) ? "" : "Supply run";
   }
 
   function buildLists() {
@@ -1119,8 +1136,9 @@
     ];
     const key = q ? [
       ["Outcome", tr.outcomeText],
-      ["Found", q.foundAt >= 0 ? `${fmtTime(q.foundAt, false)}, by ${tm.vehicles[q.foundBy].name}` : "Not found"],
-      ["Position worked out to", q.foundAt >= 0 ? `${Math.hypot(q.siteE - run.camera.targets[0].trueE, q.siteN - run.camera.targets[0].trueN).toFixed(1)} m` : "–"],
+      ["Found", q.mistaken ? "Fooled by a lookalike" : q.foundAt >= 0 ? `${fmtTime(q.foundAt, false)}, by ${tm.vehicles[q.foundBy].name}` : "Not found"],
+      ["Lookalikes ruled out", `${q.ruledOut.length}`],
+      ["Position worked out to", q.foundAt >= 0 && !q.mistaken ? `${Math.hypot(q.siteE - run.camera.targets[0].trueE, q.siteN - run.camera.targets[0].trueN).toFixed(1)} m` : "–"],
       ["Supplies dropped by", drop ? tm.vehicles[drop.by].name : "–"],
       ["Landed", drop && drop.landedAt >= 0 ? `${drop.miss.toFixed(0)} m away, after a ${(drop.landedAt - drop.releasedAt).toFixed(0)} s fall` : "–"],
       ["Strips searched", `${tr.visited} of ${tr.targets}`],
@@ -1203,9 +1221,8 @@
         $("vWp").textContent = ["", "Holding position", "Returning to launch", "Gliding home"][s.mode];
         $("vDist").textContent = s.mode === 1 ? "–" : `${fmtDist(toHome)} to home`;
       } else if (run.search && searchActivity()) {
-        const g = run.camera.targets[0];
         $("vWp").textContent = searchActivity();
-        $("vDist").textContent = `${fmtDist(Math.hypot(g.trueE - s.e, g.trueN - s.n))} to the ${run.search.subject}`;
+        $("vDist").textContent = foundBy(t) ? `${fmtDist(Math.hypot(run.search.siteE - s.e, run.search.siteN - s.n))} to the drop` : "";
       } else if (run.search && s.target >= 0) {
         const q = run.search.strips[s.target];
         $("vWp").textContent = `Searching strip ${s.target + 1}`;
@@ -1574,8 +1591,8 @@
     s.camPan * Math.PI / 180, s.camTilt * Math.PI / 180, s.camRoll * Math.PI / 180);
   // A target's located position is shown once the aircraft has been there.
   function camRevealed(s, i) {
+    if (run.search) return i === 0 && !run.search.mistaken && foundBy(t);
     if (t >= duration() - 1e-6) return true;
-    if (run.search) return run.search.foundAt >= 0 && run.search.foundAt <= t + 1e-6;
     if (run.team) { const tg = run.team.targets[i]; return !!tg && tg.visitedAt >= 0 && tg.visitedAt <= t + 1e-6; }
     return s.wp > i;
   }
@@ -1600,6 +1617,7 @@
   function drawCamTargets(ctx, s) {
     run.camera.targets.forEach((tg, i) => {
       const [tx, ty] = toScreen(tg.trueE, tg.trueN);
+      if (run.search && i > 0) { ctx.strokeStyle = C.dim; ctx.lineWidth = 1.5; ctx.strokeRect(tx - 3, ty - 3, 6, 6); return; }
       ctx.fillStyle = C.bad; ctx.fillRect(tx - 3.5, ty - 3.5, 7, 7);
       if (tg.estE === undefined || !camRevealed(s, i)) return;
       const [ex, ey] = toScreen(tg.estE, tg.estN);
@@ -1634,7 +1652,7 @@
     const cam = camQuat(s), pos = { x: s.e, y: s.n, z: s.alt };
     const BW = 128, BH = 72;
     if (!camBuf) { camBuf = document.createElement("canvas"); camBuf.width = BW; camBuf.height = BH; camImg = camBuf.getContext("2d").createImageData(BW, BH); }
-    const d = camImg.data;
+    const d = camImg.data, woods = run.search ? run.search.woods : [];
     // Rays are linear in the pixel: one corner ray plus a step per pixel.
     const stepU = c.widthPx / BW, stepV = c.heightPx / BH;
     const r0 = Sim.pixelRay(c, cam, { u: stepU / 2, v: stepV / 2 });
@@ -1653,7 +1671,8 @@
           const wy = q * Math.max(Math.abs(r.y * du.z - du.y * r.z), Math.abs(r.y * dv.z - dv.y * r.z));
           const odd = 0.5 - 0.5 * squareWave(gx / 50, Math.max(wx / 50, 1e-6)) * squareWave(gy / 50, Math.max(wy / 50, 1e-6));
           const f = Math.min(1, dist / 4000);
-          R = (30 + 14 * odd) * (1 - f) + 38 * f; G = (50 + 22 * odd) * (1 - f) + 58 * f; B = (34 + 12 * odd) * (1 - f) + 68 * f;
+          const lit = woods.some((q) => (gx - q[0]) * (gx - q[0]) + (gy - q[1]) * (gy - q[1]) < q[2] * q[2]) ? 0.55 : 1;
+          R = (30 + 14 * odd) * lit * (1 - f) + 38 * f; G = (50 + 22 * odd) * (lit + 1) / 2 * (1 - f) + 58 * f; B = (34 + 12 * odd) * lit * (1 - f) + 68 * f;
         }
         const o = 4 * (j * BW + i);
         d[o] = R; d[o + 1] = G; d[o + 2] = B; d[o + 3] = 255;
@@ -1710,6 +1729,7 @@
     const shown = tgs.map((tg, i) => i).filter((i) => tgs[i].estE !== undefined && camRevealed(s, i));
     if (run.search) {
       $("vCamFoundL").textContent = `${subjectName(run)} located`;
+      if (run.search.mistaken && foundBy(t)) { $("vCamFound").innerHTML = "Wrong<small>it was a lookalike</small>"; return; }
       $("vCamFound").innerHTML = shown.length ? `Yes<small>${tgs[0].error.toFixed(1)} m from the real spot</small>` : "Not yet";
       return;
     }
@@ -1720,15 +1740,21 @@
   }
 
   // Outline of the search area, with the strips to fly across it.
-  function drawSearchArea(ctx, corners, strips, doneAt) {
+  function drawSearchArea(ctx, corners, strips, doneAt, woods = []) {
     const path = () => { ctx.beginPath(); corners.forEach((w, i) => { const [x, y] = toScreen(w.e, w.n); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.closePath(); };
-    const across = strips.length && strips[0][0] === strips[0][2] ? 0 : 1;
-    const gap = strips.length > 1 ? Math.abs(strips[1][across] - strips[0][across]) : 5000;
+    // Strips of each sweep run north (across: 0, east) or east (across: 1, north).
+    const acrossOf = (q) => (q[0] === q[2] ? 0 : 1);
+    const gaps = [0, 1].map((k) => { const g = strips.filter((q) => acrossOf(q) === k); return g.length > 1 ? Math.abs(g[1][k] - g[0][k]) : 5000; });
+    for (const [e, n, r] of woods) {
+      const [x, y] = toScreen(e, n);
+      ctx.fillStyle = "rgba(38,120,72,.38)"; ctx.beginPath(); ctx.arc(x, y, r * view.scale, 0, 2 * Math.PI); ctx.fill();
+    }
     ctx.save(); path(); ctx.clip();
     strips.forEach((q, i) => {
       const [x0, y0] = toScreen(q[0], q[1]), [x1, y1] = toScreen(q[2], q[3]);
       ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
-      if (doneAt(i)) { ctx.strokeStyle = "rgba(143,212,107,.14)"; ctx.lineWidth = gap * view.scale; ctx.stroke(); }
+      if (doneAt(i)) { ctx.strokeStyle = "rgba(143,212,107,.14)"; ctx.lineWidth = gaps[acrossOf(q)] * view.scale; ctx.stroke(); }
+      if (i >= strips.length / 2 && acrossOf(q) !== acrossOf(strips[0]) && !doneAt(i)) return;   // second sweep: only once flown
       ctx.strokeStyle = "rgba(217,211,194,.3)"; ctx.lineWidth = 1; ctx.setLineDash([4, 6]); ctx.stroke(); ctx.setLineDash([]);
     });
     ctx.restore();
@@ -1743,8 +1769,13 @@
   // Where the hiker or campsite is, and the supplies on their way down.
   function drawSearchSite(ctx) {
     const g = run.camera.targets[0], [gx, gy] = toScreen(g.trueE, g.trueN);
-    const isFound = run.search.foundAt >= 0 && run.search.foundAt <= t + 1e-6;
-    const landed = run.search.drops.some((d) => d.landedAt >= 0 && d.landedAt <= t + 1e-6);
+    const isFound = foundBy(t) && !run.search.mistaken;
+    ctx.strokeStyle = C.caution; ctx.lineWidth = 2;
+    for (const q of ruledOutBy(t)) {
+      const [x, y] = toScreen(q.e, q.n);
+      ctx.beginPath(); ctx.moveTo(x - 6, y - 6); ctx.lineTo(x + 6, y + 6); ctx.moveTo(x + 6, y - 6); ctx.lineTo(x - 6, y + 6); ctx.stroke();
+    }
+    const landed = isFound && run.search.drops.some((d) => d.landedAt >= 0 && d.landedAt <= t + 1e-6);
     drawTag(ctx, gx, gy, `${subjectName(run)}${landed ? ", supplied" : isFound ? ", found" : " (not found yet)"}`, isFound ? C.ok : C.bad);
     for (const d of run.search.drops) {
       if (!d.path.length || d.releasedAt > t) continue;
@@ -1778,7 +1809,7 @@
     });
     // targets
     if (run.search) {
-      drawSearchArea(ctx, run.waypoints, run.search.strips, (i) => tm.targets[i].visitedAt >= 0 && tm.targets[i].visitedAt <= t + 1e-6);
+      drawSearchArea(ctx, run.waypoints, run.search.strips, (i) => tm.targets[i].visitedAt >= 0 && tm.targets[i].visitedAt <= t + 1e-6, run.search.woods);
     } else run.waypoints.forEach((w, i) => {
       const tg = tm.targets[i];
       const visited = !!tg && tg.visitedAt >= 0 && tg.visitedAt <= t + 1e-6;
@@ -2211,7 +2242,7 @@
     const q = plan.search;
     $("sr_type").value = q ? q.subject : "";
     $("searchFields").hidden = !q;
-    if (q) { $("sr_altitude").value = q.altitude; $("sr_dropAltitude").value = q.dropAltitude; $("sr_seed").value = plan.sensors.seed; }
+    if (q) { $("sr_altitude").value = q.altitude; $("sr_dropAltitude").value = q.dropAltitude; $("sr_trees").value = Math.round(100 * q.trees); $("sr_lookalikes").value = q.lookalikes; $("sr_seed").value = plan.sensors.seed; }
     $("wpHead").textContent = q ? "Search area corners" : isTeam(plan) ? "Targets" : "Waypoints";
     $("teamHint").textContent = `${q ? "The aircraft split the area between them, and whoever finds the hiker or camp makes the drop." : "With two or more aircraft, the waypoints become targets the team shares out, in any order."} Each aircraft launches 250 m to the right of the last and returns to its own launch point.`;
   }
@@ -2245,10 +2276,11 @@
     const ok = isFinite(v);
     if (id === "pName") plan.name = el.value;
     else if (id === "sr_type") {
-      plan.search = el.value ? { altitude: 250, dropAltitude: 60, ...plan.search, subject: el.value } : null;
+      plan.search = el.value ? { altitude: 250, dropAltitude: 60, trees: 0.3, lookalikes: 5, ...plan.search, subject: el.value } : null;
       syncSearchForms(); renderPlanList();
     }
     else if (id === "sr_seed") { if (!ok) return; plan.sensors.seed = v; $("sn_seed").value = v; }
+    else if (id === "sr_trees") { if (!ok || !plan.search) return; plan.search.trees = v / 100; }
     else if (id.startsWith("sr_")) { if (!ok || !plan.search) return; plan.search[id.slice(3)] = v; }
     else if (id === "ap_ff") plan.autopilot.throttleFeedForward = el.checked;
     else if ((id === "orLat" || id === "orLon") && ok && plan.origin) {
@@ -2600,12 +2632,13 @@
     const tm = isTeam(plan) ? plan.team : null;
     const windStat = ["Wind", plan.wind.speed ? `${plan.wind.speed} m/s from ${Math.round(plan.wind.fromDeg)}°${plan.environment.gustSigma ? ", gusty" : ""}` : plan.environment.gustSigma ? "Gusty" : "Calm"];
     const strips = plan.search ? planStrips() : [], crew = tm ? tm.vehicles.length : 1;
-    const sweep = strips.reduce((a, q) => a + Math.hypot(q[2] - q[0], q[3] - q[1]) + 450, 0) / crew / plan.aircraft.cruiseSpeed;
+    const firstSweep = strips.filter((q) => (q[0] === q[2]) === (strips[0][0] === strips[0][2]));
+    const sweep = firstSweep.reduce((a, q) => a + Math.hypot(q[2] - q[0], q[3] - q[1]) + 450, 0) / crew / plan.aircraft.cruiseSpeed;
     $("planStats").innerHTML = (plan.search ? [
       ["Area", `${(Math.abs(plan.waypoints.reduce((a, w, i, ws) => { const b2 = ws[(i + 1) % ws.length]; return a + w.e * b2.n - b2.e * w.n; }, 0)) / 2e6).toFixed(2)} km²`],
-      ["Strips", strips.length],
+      ["Strips", strips.length ? `${firstSweep.length}, then ${strips.length - firstSweep.length} crossways` : 0],
       ["Aircraft", crew],
-      ["Search it all in about", fmtTime(sweep, false)],
+      ["First sweep in about", fmtTime(sweep, false)],
       windStat,
       ["Faults", plan.faults.length ? `${plan.faults.length} scheduled` : "None"],
     ] : tm ? [

@@ -72,6 +72,8 @@ struct SearchSpec {
     bool enabled = false;
     std::string subject = "hiker";  // or "campsite"
     double altitude = 250.0;        // m, while searching
+    double trees = 0.0;             // share of the ground under trees, 0-0.8
+    int lookalikes = 0;             // rocks, stumps and tarps that look like the subject from afar
     double dropAltitude = 60.0;     // m, on the supply run
 };
 

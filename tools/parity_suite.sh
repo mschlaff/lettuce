@@ -67,9 +67,9 @@ done
 # get supplies to the hiker exits non-zero and fails the suite. The last two
 # lose the aircraft that found them, or one that is still searching.
 search_scenarios=(
-  "--search 1"
+  "--search 1 --seed 8"
   "--search 3 --seed 4 --wind 0 0"
-  "--search 3 --on 1 --fault engineOut 200 0"
+  "--search 3 --seed 12 --on 3 --fault engineOut 246 0"
   "--search 4 --drop 0.5 --on 2 --fault engineOut 60 0"
 )
 for args in "${search_scenarios[@]}"; do

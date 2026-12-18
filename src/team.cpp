@@ -83,6 +83,7 @@ struct Message {
     std::vector<char> done;
     bool found = false, delivered = false, claims = false;  // search
     Vec3 site;
+    std::vector<Vec3> ruledOut;
 };
 
 }  // namespace
@@ -100,6 +101,9 @@ std::string TeamResult::outcomeText() const {
         const std::string who = searchSpec.subject == "campsite" ? "Campsite" : "Hiker";
         if (search.foundAt < 0.0) {
             return who + " not found: searched " + std::to_string(visited) + " of " + std::to_string(targets) + " strips";
+        }
+        if (search.mistaken) {
+            return "Fooled by a lookalike at " + clock(search.foundAt) + ": " + (searchSpec.subject == "campsite" ? "campsite" : "hiker") + " not found";
         }
         const std::string found = who + " found at " + clock(search.foundAt);
         if (!search.delivered()) return found + ", but no supplies delivered";
@@ -479,6 +483,8 @@ struct Agent {
     bool claims = false;                    // it is the one making the drop
     bool stoodDown = false;                 // it has stopped searching
     Vec3 site;
+    int spotted = -1;                         // which of its camera tracks it is checking
+    std::vector<Vec3> ruledOut;               // lookalikes, its own and by radio
     double circled = 0.0, lastBearing = 0.0;  // rad, around the spot
     Vec3 wind;                                // estimated, averaged
     Vec3 runFrom, runTo;                      // the supply run
@@ -523,6 +529,20 @@ TeamResult TeamSimulation::run() {
             pins.push_back(w.vehicle - 1);
         }
     }
+    // Order to fly a set of strips in: the first sweep, then the second.
+    auto orderStrips = [&](const std::vector<int>& plan, Vec3 from) {
+        std::vector<int> all;
+        for (int sweep = 0; sweep < 2; ++sweep) {
+            std::vector<int> part;
+            for (int t : plan) {
+                if (strips[static_cast<std::size_t>(t)].sweep == sweep) part.push_back(t);
+            }
+            part = sweepOrder(part, from, tp);
+            if (!part.empty()) from = tp[static_cast<std::size_t>(part.back())];
+            all.insert(all.end(), part.begin(), part.end());
+        }
+        return all;
+    };
     auto list = [search](const std::vector<int>& tasks) { return search ? listStrips(tasks) : listTargets(tasks); };
 
     TeamResult res;
@@ -627,17 +647,22 @@ TeamResult TeamSimulation::run() {
         std::vector<Bidder> bidders;
         for (const Agent& a : agents) bidders.push_back({a.home, a.home, {}, a.id});
         if (search) {
-            // Neighbouring blocks of strips, in the order the aircraft launch across them.
-            std::vector<std::size_t> order(bidders.size());
-            for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
-            const Vec3 across = strips.back().mid - strips.front().mid;
-            auto along = [&](std::size_t k) { return bidders[k].home.x * across.x + bidders[k].home.y * across.y; };
-            std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return along(x) < along(y); });
-            for (int k = 0; k < n; ++k) {
-                Bidder& b = bidders[order[static_cast<std::size_t>(k)]];
-                for (int t = k * nt / n; t < (k + 1) * nt / n; ++t) b.plan.push_back(t);
-                b.plan = sweepOrder(b.plan, b.home, tp);
+            // For each sweep, neighbouring blocks of strips, in the order the aircraft launch across them.
+            for (int sweep = 0, first = 0; first < nt; ++sweep) {
+                int end = first;
+                while (end < nt && strips[static_cast<std::size_t>(end)].sweep == sweep) ++end;
+                std::vector<std::size_t> order(bidders.size());
+                for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+                const Vec3 across = tp[static_cast<std::size_t>(end - 1)] - tp[static_cast<std::size_t>(first)];
+                auto along = [&](std::size_t k) { return bidders[k].home.x * across.x + bidders[k].home.y * across.y; };
+                std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return along(x) < along(y); });
+                for (int k = 0; k < n; ++k) {
+                    Bidder& b = bidders[order[static_cast<std::size_t>(k)]];
+                    for (int t = k * (end - first) / n; t < (k + 1) * (end - first) / n; ++t) b.plan.push_back(first + t);
+                }
+                first = end;
             }
+            for (Bidder& b : bidders) b.plan = orderStrips(b.plan, b.home);
         } else {
             planTeam(bidders, tp, pins);
         }
@@ -686,22 +711,52 @@ TeamResult TeamSimulation::run() {
         const double k = t > 0.0 ? m.sim.physicsDt * m.sim.controlDivider / kWindAverageTau : 1.0;
         a.wind = a.wind + (Vec3{nav.windE, nav.windN, 0.0} - a.wind) * k;
         if (!a.found) {
-            const TargetTrack& tr = a.sim.cameraTracks()[0];
-            // With no strips left to search, go back and check even a single glimpse.
-            if (tr.sightings < (a.plan.empty() ? 1 : kSpotSightings)) return false;
+            const std::vector<TargetTrack>& tracks = a.sim.cameraTracks();
+            auto ruledOut = [&](const TargetTrack& tr) {
+                for (const Vec3& p : a.ruledOut) {
+                    if (dist2(p, {tr.e(), tr.n(), 0.0}) < kSamePlace) return true;
+                }
+                return false;
+            };
+            // Something to check: what it is circling, or anything seen often enough.
+            // Once its first sweep is done, it goes back for even a single glimpse.
+            const bool circling = a.job == Agent::Job::Confirm;
+            const bool firstSweep = std::any_of(a.plan.begin(), a.plan.end(), [&](int s) { return strips[static_cast<std::size_t>(s)].sweep == 0; });
+            const int need = firstSweep ? kSpotSightings : 1;
+            int spotted = -1;
+            if (circling && !ruledOut(tracks[static_cast<std::size_t>(a.spotted)])) spotted = a.spotted;
+            for (std::size_t i = 0; i < tracks.size() && spotted < 0; ++i) {
+                if (tracks[i].sightings >= need && !ruledOut(tracks[i])) spotted = static_cast<int>(i);
+            }
+            auto backToSearch = [&]() {
+                a.job = Agent::Job::Sweep;
+                navigator.clearOrbit();
+                a.sim.lookAhead();
+                return false;
+            };
+            if (spotted < 0) return circling ? backToSearch() : false;
+            const TargetTrack& tr = tracks[static_cast<std::size_t>(spotted)];
             const Vec3 spot{tr.e(), tr.n(), searchAlt(a)};
             const double bearing = std::atan2(nav.pos.x - spot.x, nav.pos.y - spot.y);
-            if (a.job != Agent::Job::Confirm) {
+            if (!circling || spotted != a.spotted) {
                 a.job = Agent::Job::Confirm;
+                a.spotted = spotted;
                 a.circled = 0.0;
-                a.sim.lookAt(spot);
-                events.push_back({t, "search", "Possible " + subject + " spotted: circling to confirm"});
+                events.push_back({t, "search", "Possible " + subject + " spotted: circling to check"});
             } else if (dist2(nav.pos, spot) < 1.5 * m.guidance.loiterRadius) {
                 a.circled += wrapPi(bearing - a.lastBearing);
             }
             a.lastBearing = bearing;
+            a.sim.lookAt(spotted, spot);
             navigator.setOrbit(spot, cruise);
-            if (a.circled < 2.0 * kPi) return true;
+            const double circles = a.circled / (2.0 * kPi);
+            if (tr.evidence <= -kSureEvidence || (circles >= kMaxCircles && tr.evidence < 0.0)) {
+                a.ruledOut.push_back({spot.x, spot.y, 0.0});
+                res.search.ruledOut.push_back({t, a.id, spot});
+                events.push_back({t, "search", "Not a " + subject + ": ruled out"});
+                return backToSearch();
+            }
+            if (circles < 1.0 || (tr.evidence < kSureEvidence && circles < kMaxCircles)) return true;
             a.found = a.claims = true;
             a.site = spot;
             events.push_back({t, "search", (subject == "campsite" ? "Campsite" : "Hiker") + std::string(" confirmed: starting the supply run")});
@@ -709,6 +764,7 @@ TeamResult TeamSimulation::run() {
                 res.search.foundAt = t;
                 res.search.foundBy = a.id;
                 res.search.site = spot;
+                res.search.mistaken = spotted != 0;
             }
             startRun(a, nav, navigator);
             return true;
@@ -741,7 +797,7 @@ TeamResult TeamSimulation::run() {
 
         // On the run: let go when the predicted landing draws level with them.
         if (navigator.currentIndex() == 1) {
-            a.sim.lookAt(a.site);
+            a.sim.lookAt(0, a.site);
             const Vec3 vel{nav.velE, nav.velN, nav.airspeed * std::sin(nav.gamma)};
             const double ue = (a.runTo.x - a.runFrom.x) / (kDropRunIn + kDropRunOut);
             const double un = (a.runTo.y - a.runFrom.y) / (kDropRunIn + kDropRunOut);
@@ -905,7 +961,7 @@ TeamResult TeamSimulation::run() {
             if (changed) {
                 // Re-order our own route (other aircraft re-order theirs).
                 if (search) {
-                    a->plan = sweepOrder(a->plan, nav.pos, tp);
+                    a->plan = orderStrips(a->plan, nav.pos);
                 } else {
                     Bidder mine{nav.pos, a->home, a->plan};
                     improveRoute(mine, tp);
@@ -1044,9 +1100,12 @@ TeamResult TeamSimulation::run() {
     std::vector<Vec3> cues;
     for (const Waypoint& w : m.waypoints) cues.push_back(w.pos);
     std::vector<Vec3> truth = cameraTruth(cues, m.sim.camera, m.sim.sensors.seed);
-    if (search) cues = truth = {searchTruth(m)};
+    if (search) {
+        res.search.scene = searchScene(m);
+        cues = truth = res.search.scene.objects;
+    }
     for (Agent& a : agents) {
-        if (search) a.sim.setSearchTarget(truth[0], subjectSize(subject));
+        if (search) a.sim.setSearchTargets(truth, [&](std::size_t i, const Vec3& from) { return res.search.scene.spotChance(m.sim.camera, i, from); });
         else a.sim.setCameraTargets(cues, truth);
         a.sim.begin();
         a.sim.navigator().setRoute(route(a), a.home);
@@ -1083,6 +1142,7 @@ TeamResult TeamSimulation::run() {
                 msg.delivered = a.delivered;
                 msg.claims = a.claims;
                 msg.site = a.site;
+                msg.ruledOut = a.ruledOut;
             }
             for (int from = 0; from < n; ++from) {
                 const Agent& src = agents[static_cast<std::size_t>(from)];
@@ -1116,6 +1176,11 @@ TeamResult TeamSimulation::run() {
                         dst.site = msg.site;
                     }
                     if (msg.delivered) dst.delivered = true;
+                    for (const Vec3& spot : msg.ruledOut) {
+                        bool known = false;
+                        for (const Vec3& q : dst.ruledOut) known = known || dist2(spot, q) < kSamePlace;
+                        if (!known) dst.ruledOut.push_back(spot);
+                    }
                     setDue(p, t);
                     for (std::size_t ti = 0; ti < msg.done.size(); ++ti) {
                         if (msg.done[ti]) dst.done[ti] = 1;
