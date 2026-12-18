@@ -224,7 +224,7 @@
   .key .sw.ghost { border-top-color: var(--ghost); }
   .key .sw.cam { height: 10px; border: 1px solid rgba(111,211,227,.7); background: rgba(111,211,227,.12); }
   .key .sw.tgt { width: 10px; height: 10px; border: 0; background: var(--bad); margin: 0 6px; }
-  .cam-view { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--ground); border: 1px solid var(--rule); border-radius: 4px; margin: 2px 0 10px; }
+  .cam-view { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--ground); border: 1px solid var(--rule); border-radius: 4px; margin: 2px 0 10px; cursor: zoom-in; }
   .key .sw.strip { height: 10px; border: 1px dashed var(--plan); background: rgba(143,212,107,.2); }
   .key .sw.woods { width: 14px; height: 14px; border: 0; border-radius: 50%; background: rgba(38,120,72,.7); margin: 0 4px; }
   .key .sw.look { width: 7px; height: 7px; border: 1.5px solid var(--dim); margin: 0 6px; }
@@ -242,6 +242,13 @@
   .map { grid-area: map; position: relative; min-height: 0; overflow: hidden; }
   .map canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
   body[data-mode="plan"] .map canvas { cursor: crosshair; }
+  .cams { position: absolute; inset: 0; padding: 56px 12px 12px; display: grid; gap: 8px; place-content: center; background: var(--ground); }
+  .cams button { position: relative; aspect-ratio: 16 / 9; padding: 0; background: none; border: 1px solid var(--rule); border-radius: 4px; overflow: hidden; cursor: pointer; }
+  .cams button:disabled { cursor: default; }
+  .cams button:hover:enabled { border-color: var(--friendly); }
+  .map .cams canvas { cursor: inherit; }
+  .cams span { position: absolute; left: 0; top: 0; padding: 3px 9px; font: 500 14px var(--cond); color: var(--text); background: rgba(15,26,19,.8); border-bottom-right-radius: 4px; }
+  .cams i { font-style: normal; color: var(--dim); }
   .map-tools { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   .map-hint { position: absolute; right: 14px; bottom: 26px; font-size: 13px; color: var(--dim); pointer-events: none; }
   .attrib { position: absolute; right: 0; bottom: 0; padding: 2px 8px; font-size: 12px; color: var(--dim); background: rgba(15,26,19,.75); border-top-left-radius: 4px; }
@@ -514,12 +521,14 @@
     <div class="attrib" id="attrib" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div>
     <div class="map-hint replay-only">Drag to pan, scroll to zoom, double-click to fit</div>
     <div class="map-hint plan-only">Click to add a waypoint, drag to move, scroll to zoom</div>
+    <div class="cams replay-only" id="cams" hidden></div>
     <div class="map-tools">
       <select id="mapStyle" aria-label="Background map">
         <option value="dark">Dark map</option>
         <option value="street">Street map</option>
         <option value="none">No map</option>
       </select>
+      <button class="btn replay-only" id="camsBtn" type="button" aria-pressed="false">Cameras</button>
       <button class="btn replay-only" id="followBtn" type="button" aria-pressed="false">Follow</button>
       <button class="btn" id="fitBtn" type="button">Fit mission</button>
     </div>
@@ -581,7 +590,7 @@
       </div>
       <div class="section" id="camSection">
         <h2>Camera</h2>
-        <canvas class="cam-view" id="camView" role="img" aria-label="Simulated camera image"></canvas>
+        <canvas class="cam-view" id="camView" role="img" aria-label="Simulated camera image" title="Click for a larger picture"></canvas>
         <dl class="kv">
           <dt>Looking at</dt><dd id="vCamAim">–</dd>
           <dt>Gimbal</dt><dd id="vCamGimbal">–</dd>
@@ -886,6 +895,7 @@
     $("keyTeam").hidden = $("keyRadio").hidden = !several;
     for (const id of ["keySearch", "keyDrop", "keyWoods", "keyLook", "keyRuled"]) $(id).hidden = !run.search;
     t = 0; playing = false; updatePlayIcon();
+    if (camsOpen) openCams(true);
     buildLists();
     fitMission();
     resizeAll();
@@ -1629,15 +1639,217 @@
       }
     });
   }
-  // The simulated image: ground checkered in 50 m squares, fading with range,
-  // sky above the horizon, then the targets projected from the true pose.
-  // The checker is averaged over each pixel's patch of ground (box filter), so
-  // its edges glide instead of crawling from one coarse pixel to the next.
-  const fract = (x) => x - Math.floor(x);
-  const squareWave = (p, w) => 2 * (Math.abs(fract((p - 0.5 * w) / 2) - 0.5) - Math.abs(fract((p + 0.5 * w) / 2) - 0.5)) / w;
-  let camImg = null, camBuf = null;
-  function drawCamView(s) {
-    const cv = $("camView");
+  // ---- camera picture: the scenery in 3D with WebGL, then the targets and the
+  // crosshair drawn on top. Every aircraft's picture comes from one hidden
+  // WebGL canvas, so more views cost no more memory, only a few draw calls each.
+  const CAM_VS = `#version 300 es
+    layout(location=0) in vec3 v; layout(location=1) in vec3 nrm; layout(location=2) in vec3 col;
+    layout(location=3) in vec4 at;    // east, north, turn, shade
+    layout(location=4) in vec3 size;
+    uniform vec3 eye, right, down, fwd;
+    out vec3 c; out float dist;
+    void main() {
+      float s = sin(at.z), k = cos(at.z);
+      vec3 p = v * size, q = vec3(at.xy - eye.xy, -eye.z) + vec3(k * p.x - s * p.y, s * p.x + k * p.y, p.z);
+      vec3 n = normalize(vec3(k * nrm.x - s * nrm.y, s * nrm.x + k * nrm.y, nrm.z));
+      c = col * at.w * (0.55 + 0.5 * max(0.0, dot(n, normalize(vec3(-0.5, -0.35, 0.8)))));
+      dist = length(q);
+      float z = dot(q, fwd);
+      gl_Position = vec4(dot(q, right), -dot(q, down), (z * 12002.0 - 48000.0) / 11998.0, z);   // near 2 m, far 12 km
+    }`;
+  const CAM_HAZE = `vec3 haze(vec3 c, float d) { return mix(c, vec3(.66, .74, .78), 1.0 - exp(-d * d / 1.6e7)); }`;
+  const CAM_FS = `#version 300 es
+    precision highp float; in vec3 c; in float dist; out vec4 o; ${CAM_HAZE}
+    void main() { o = vec4(haze(c, dist), 1.0); }`;
+  const SKY_VS = `#version 300 es
+    uniform vec3 rx, dy, fwd; out vec3 ray;
+    void main() { vec2 p = vec2(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1); ray = fwd + p.x * rx - p.y * dy; gl_Position = vec4(p, 0, 1); }`;
+  // Sky above the horizon; below it, grass in patches of three sizes, the finer
+  // ones fading out with range before they get smaller than a pixel.
+  const SKY_FS = `#version 300 es
+    precision highp float; in vec3 ray; uniform vec3 eye; uniform float px; out vec4 o; ${CAM_HAZE}
+    float hash(ivec2 p) { uint h = uint(p.x) * 374761393u + uint(p.y) * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return float((h ^ (h >> 16)) & 65535u) / 65535.0; }
+    float noise(vec2 p) { ivec2 i = ivec2(floor(p)); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + ivec2(1, 0)), f.x), mix(hash(i + ivec2(0, 1)), hash(i + ivec2(1, 1)), f.x), f.y) - 0.5; }
+    void main() {
+      vec3 r = normalize(ray);
+      if (r.z >= 0.0) { o = vec4(mix(vec3(.66, .74, .78), vec3(.36, .55, .74), min(1.0, r.z * 3.0)), 1.0); return; }
+      float d = -eye.z / r.z, w = d * d * px / eye.z;
+      vec2 g = eye.xy + d * r.xy;
+      float n = 0.9 * noise(g / 210.0) + 0.6 * noise(g / 31.0) * clamp(2.0 - w / 12.0, 0.0, 1.0) + 0.5 * noise(g / 4.0) * clamp(2.0 - w / 1.5, 0.0, 1.0);
+      vec3 c = mix(vec3(.30, .40, .20), vec3(.50, .50, .29), clamp(0.5 + n, 0.0, 1.0));
+      o = vec4(haze(c, d), 1.0);
+    }`;
+
+  // Simple shapes, as triangles with one color each: x, y, z, normal, color.
+  function shape(build) {
+    const out = [];
+    let mid = [0, 0, 0];
+    const tri = (a, b, c, col) => {
+      const u = b.map((x, i) => x - a[i]), w = c.map((x, i) => x - a[i]);
+      let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+      const out_ = n.reduce((s, x, i) => s + x * ((a[i] + b[i] + c[i]) / 3 - mid[i]), 0) < 0 ? -1 : 1, len = Math.hypot(...n) || 1;
+      n = n.map((x) => out_ * x / len);
+      for (const p of [a, b, c]) out.push(...p, ...n, ...col);
+    };
+    const quad = (a, b, c, d, col) => { tri(a, b, c, col); tri(a, c, d, col); };
+    const ring = (k, r, z, x = 0, y = 0) => Array.from({ length: k }, (_, i) => [x + r * Math.cos(2 * Math.PI * i / k), y + r * Math.sin(2 * Math.PI * i / k), z]);
+    const s = {
+      quad, tri,
+      cone(k, r, z0, z1, col) { mid = [0, 0, (z0 + z1) / 2]; ring(k, r, z0).forEach((p, i, q) => tri(p, q[(i + 1) % k], [0, 0, z1], col)); },
+      disc(k, r, col, x = 0, y = 0) { mid = [0, 0, -1]; ring(k, r, 0, x, y).forEach((p, i, q) => tri(p, q[(i + 1) % k], [x, y, 0], col)); },
+      box(x, y, z0, z1, col) {
+        mid = [0, 0, (z0 + z1) / 2];
+        const c = [[-x, -y], [x, -y], [x, y], [-x, y]];
+        c.forEach((p, i) => { const q = c[(i + 1) % 4]; quad([...p, z0], [...q, z0], [...q, z1], [...p, z1], col); });
+        quad(...c.map((p) => [...p, z1]), col);
+      },
+      // A roof or a tent: a ridge along y.
+      ridge(x, y, z0, z1, col, end = col) {
+        mid = [0, 0, z0];
+        quad([-x, -y, z0], [-x, y, z0], [0, y, z1], [0, -y, z1], col); quad([x, -y, z0], [x, y, z0], [0, y, z1], [0, -y, z1], col);
+        tri([-x, -y, z0], [x, -y, z0], [0, -y, z1], end); tri([-x, y, z0], [x, y, z0], [0, y, z1], end);
+      },
+      blob(k, rows, col) {   // rows: [radius, height], closed at both ends
+        mid = [0, 0, (rows[0][1] + rows[rows.length - 1][1]) / 2];
+        for (let j = 0; j + 1 < rows.length; j++) {
+          const a = ring(k, ...rows[j]), b = ring(k, ...rows[j + 1]);
+          a.forEach((p, i) => { const i2 = (i + 1) % k; quad(p, a[i2], b[i2], b[i], col); });
+        }
+      },
+    };
+    build(s);
+    return new Float32Array(out);
+  }
+  const SHADE = [0.16, 0.23, 0.12], BARK = [0.33, 0.25, 0.18];
+  const SHAPES = {
+    wood: shape((s) => [0, 1, 2, 3, 4].forEach((k) => s.disc(24, 1 - 0.04 * k, [0.36 - 0.03 * k, 0.42 - 0.02 * k, 0.22 - 0.015 * k]))),   // a soft edge
+    pine: shape((s) => { s.disc(6, 1.1, SHADE, 0.5, 0.35); s.box(0.12, 0.12, 0, 0.25, BARK); s.cone(6, 1, 0.15, 0.7, [0.17, 0.33, 0.18]); s.cone(6, 0.7, 0.45, 1, [0.21, 0.39, 0.21]); }),
+    oak: shape((s) => { s.disc(6, 1.1, SHADE, 0.5, 0.35); s.box(0.12, 0.12, 0, 0.4, BARK); s.blob(6, [[0, 0.3], [0.85, 0.45], [1, 0.7], [0.55, 0.95], [0, 1]], [0.30, 0.43, 0.18]); }),
+    rock: shape((s) => { s.disc(6, 1.15, SHADE, 0.25, 0.2); s.blob(5, [[0.9, 0], [1, 0.35], [0.5, 0.9], [0, 1]], [0.55, 0.54, 0.51]); }),
+    house: shape((s) => { s.quad([-1, -1, 0], [1.7, -1, 0], [1.7, 1.5, 0], [-1, 1.5, 0], SHADE); s.box(1, 1, 0, 0.6, [0.80, 0.76, 0.68]); s.ridge(1.12, 1.06, 0.58, 1, [0.55, 0.27, 0.21], [0.74, 0.70, 0.62]); }),
+    hiker: shape((s) => { s.disc(6, 0.5, SHADE, 0.3, 0.2); s.box(0.16, 0.12, 0, 0.5, [0.15, 0.2, 0.4]); s.box(0.26, 0.16, 0.5, 0.86, [1, 0.42, 0.05]); s.box(0.1, 0.1, 0.87, 1, [0.85, 0.66, 0.52]); }),
+    campsite: shape((s) => { s.disc(6, 1.1, SHADE, 0.4, 0.3); s.ridge(0.8, 1, 0, 1, [1, 0.5, 0.08]); }),
+    target: shape((s) => { s.disc(6, 1.1, SHADE, 0.3, 0.25); s.box(0.5, 1, 0.15, 0.6, [0.78, 0.2, 0.16]); s.box(0.45, 0.5, 0.6, 1, [0.6, 0.14, 0.12]); }),
+  };
+
+  // What stands where, for one flight: [east, north, turn, shade, width, depth, height] each.
+  // In a search the trees are the simulation's own woods (one tree every 12 m or
+  // more) and the lookalikes are rocks. The other rocks, the houses and the trees in
+  // ordinary flights are scenery only: they hide nothing from the simulated camera.
+  function scenery(r) {
+    const put = Object.fromEntries(Object.keys(SHAPES).map((k) => [k, []]));
+    const targets = r.camera.targets, woods = r.search ? r.search.woods : [];
+    const clear = (e, n, d) => targets.every((q) => Math.hypot(q.trueE - e, q.trueN - n) > d);
+    const inWoods = (e, n, margin, upTo = woods.length) => woods.some((q, i) => i < upTo && Math.hypot(e - q[0], n - q[1]) < q[2] + margin);
+    const tree = (rnd, e, n) => {
+      const pine = rnd() < 0.6, h = pine ? 10 + 8 * rnd() : 8 + 5 * rnd(), w = h * (pine ? 0.24 : 0.42);
+      put[pine ? "pine" : "oak"].push(e, n, 6 * rnd(), 0.8 + 0.4 * rnd(), w, w, h);
+    };
+    targets.forEach((q, i) => {
+      if (r.search && i > 0) put.rock.push(q.trueE, q.trueN, i, 0.9, 0.7, 0.7, 1.6);
+      else if (r.search) put[r.search.subject].push(q.trueE, q.trueN, 0.6, 1, ...(r.search.subject === "hiker" ? [1.7, 1.7, 1.7] : [2, 2, 2]));
+      else put.target.push(q.trueE, q.trueN, i, 1, 2.4, 2.4, 2.2);
+    });
+    const step = Math.max(12, Math.sqrt(woods.reduce((a, q) => a + Math.PI * q[2] * q[2], 0) / 10000));
+    woods.forEach(([we, wn, wr], i) => {
+      put.wood.push(we, wn, 0, 1, wr, wr, 1);
+      const rnd = random(i + 1);
+      for (let x = -wr; x < wr; x += step) for (let y = -wr; y < wr; y += step) {
+        const e = we + x + step * rnd(), n = wn + y + step * rnd();
+        if (Math.hypot(e - we, n - wn) < wr && !inWoods(e, n, 0, i) && clear(e, n, 6)) tree(rnd, e, n);
+      }
+    });
+    // The rest goes in 400 m squares around everywhere the aircraft fly.
+    const cells = new Set(), tracks = r.team ? r.team.vehicles.map((v) => v.frames) : [r.frames];
+    for (const fr of tracks) for (let k = 0; k < fr.length; k += 20) {
+      const x = Math.round(fr[k][F.e] / 400), y = Math.round(fr[k][F.n] / 400);
+      for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) cells.add(`${x + i},${y + j}`);
+    }
+    const keep = Math.min(1, 700 / cells.size);   // long flights: spread thinner
+    for (const id of cells) {
+      const [x, y] = id.split(",").map(Number), rnd = random(x * 7919 + y * 104729);
+      const spot = (e = x * 400, n = y * 400, d = 200) => [e + d * (2 * rnd() - 1), n + d * (2 * rnd() - 1)];
+      for (let i = 0; i < 14; i++) {
+        const [e, n] = spot(), w = 0.8 + 3.5 * rnd() * rnd();
+        if (rnd() < keep && clear(e, n, 20)) put.rock.push(e, n, 6 * rnd(), 0.8 + 0.4 * rnd(), w, w * 0.8, w * 0.9);
+      }
+      if (!woods.length) for (let g = 0; g < 2; g++) {
+        const at = spot(), size = rnd() < keep ? 2 + 9 * rnd() : 0;
+        for (let i = 0; i < size; i++) { const [e, n] = spot(...at, 45); if (clear(e, n, 15)) tree(rnd, e, n); }
+      }
+      if (rnd() < 0.25 * keep) {
+        const at = spot(), turn = 3 * rnd();
+        for (let i = 0; i < 4; i++) {
+          const a = turn + i * Math.PI / 2, d = 22 + 10 * rnd(), e = at[0] + d * Math.cos(a), n = at[1] + d * Math.sin(a), w = 4 + 3 * rnd();
+          if (rnd() < 0.75 && clear(e, n, 40) && !inWoods(e, n, 15)) put.house.push(e, n, a, 0.85 + 0.3 * rnd(), w, w * (1.2 + rnd()), 5 + 3 * rnd());
+        }
+      }
+    }
+    return put;
+  }
+  // A small repeatable random number generator (mulberry32).
+  function random(seed) {
+    return () => { seed = (seed + 0x6D2B79F5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+  }
+
+  // null if the browser has no WebGL 2: the picture is then plain, with the targets still marked.
+  const cam3d = (() => {
+    const cv = document.createElement("canvas"), gl = cv.getContext("webgl2", { alpha: false });
+    if (!gl) return null;
+    const program = (...src) => {
+      const p = gl.createProgram();
+      src.forEach((text, i) => { const s = gl.createShader(i ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER); gl.shaderSource(s, text); gl.compileShader(s); gl.attachShader(p, s); });
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`camera shader: ${gl.getProgramInfoLog(p)}`);
+      return { p, set: (name, v) => { const at = gl.getUniformLocation(p, name); if (typeof v === "number") gl.uniform1f(at, v); else gl.uniform3f(at, v.x, v.y, v.z); } };
+    };
+    let sky, things, parts, shown;
+    const setUp = () => {
+      sky = program(SKY_VS, SKY_FS); things = program(CAM_VS, CAM_FS); shown = null;
+      parts = Object.entries(SHAPES).map(([name, data]) => {
+        const vao = gl.createVertexArray(), places = gl.createBuffer();
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+        [0, 1, 2].forEach((i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, 12 * i); });
+        gl.bindBuffer(gl.ARRAY_BUFFER, places);
+        [[3, 4, 0], [4, 3, 16]].forEach(([i, size, at]) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, size, gl.FLOAT, false, 28, at); gl.vertexAttribDivisor(i, 1); });
+        return { name, vao, places, verts: data.length / 9, count: 0 };
+      });
+    };
+    setUp();
+    cv.addEventListener("webglcontextlost", (e) => e.preventDefault());
+    cv.addEventListener("webglcontextrestored", () => { setUp(); camDrawn = ""; });
+    return (ctx, w, h, c, pos, cam) => {
+      if (gl.isContextLost()) return false;
+      if (shown !== run) {
+        const put = scenery(run);
+        for (const q of parts) { gl.bindBuffer(gl.ARRAY_BUFFER, q.places); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(put[q.name]), gl.STATIC_DRAW); q.count = put[q.name].length / 7; }
+        shown = run;
+      }
+      const W = Math.min(w, 1600), H = Math.round(W * h / w);   // sharp enough, and cheap on a 4K screen
+      if (cv.width < W || cv.height < H) { cv.width = Math.max(cv.width, W); cv.height = Math.max(cv.height, H); }
+      gl.viewport(0, 0, W, H);
+      // The picture's axes: forward, and half its width and height at 1 m.
+      const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }), over = (a) => { const q = a.x * a.x + a.y * a.y + a.z * a.z; return { x: a.x / q, y: a.y / q, z: a.z / q }; };
+      const fwd = Sim.pixelRay(c, cam, { u: c.widthPx / 2, v: c.heightPx / 2 });
+      const rx = sub(Sim.pixelRay(c, cam, { u: c.widthPx, v: c.heightPx / 2 }), fwd), dy = sub(Sim.pixelRay(c, cam, { u: c.widthPx / 2, v: c.heightPx }), fwd);
+      gl.clear(gl.DEPTH_BUFFER_BIT); gl.disable(gl.DEPTH_TEST);
+      gl.useProgram(sky.p); gl.bindVertexArray(null);
+      sky.set("eye", pos); sky.set("fwd", fwd); sky.set("rx", rx); sky.set("dy", dy); sky.set("px", 2 * Math.hypot(rx.x, rx.y, rx.z) / W);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.useProgram(things.p);
+      things.set("eye", pos); things.set("fwd", fwd); things.set("right", over(rx)); things.set("down", over(dy));
+      for (const q of parts) {   // the woods' floor comes first, flat on the ground
+        if (q.name !== "wood") gl.enable(gl.DEPTH_TEST);
+        gl.bindVertexArray(q.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, q.verts, q.count);
+      }
+      ctx.drawImage(cv, 0, cv.height - H, W, H, 0, 0, w, h);
+      return true;
+    };
+  })();
+
+  function drawCamView(cv, s) {
     const dpr = window.devicePixelRatio || 1;
     const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
     if (!w || !h) return;
@@ -1649,79 +1861,93 @@
       ctx.fillStyle = C.dim; ctx.font = FONT(500, 13 * dpr); ctx.textAlign = "center"; ctx.fillText("No picture: landed", w / 2, h / 2); ctx.textAlign = "left";
       return;
     }
-    const cam = camQuat(s), pos = { x: s.e, y: s.n, z: s.alt };
-    const BW = 128, BH = 72;
-    if (!camBuf) { camBuf = document.createElement("canvas"); camBuf.width = BW; camBuf.height = BH; camImg = camBuf.getContext("2d").createImageData(BW, BH); }
-    const d = camImg.data, woods = run.search ? run.search.woods : [];
-    // Rays are linear in the pixel: one corner ray plus a step per pixel.
-    const stepU = c.widthPx / BW, stepV = c.heightPx / BH;
-    const r0 = Sim.pixelRay(c, cam, { u: stepU / 2, v: stepV / 2 });
-    const ru = Sim.pixelRay(c, cam, { u: 1.5 * stepU, v: stepV / 2 }), rv = Sim.pixelRay(c, cam, { u: stepU / 2, v: 1.5 * stepV });
-    const du = { x: ru.x - r0.x, y: ru.y - r0.y, z: ru.z - r0.z }, dv = { x: rv.x - r0.x, y: rv.y - r0.y, z: rv.z - r0.z };
-    for (let j = 0; j < BH; j++) {
-      for (let i = 0; i < BW; i++) {
-        const r = { x: r0.x + i * du.x + j * dv.x, y: r0.y + i * du.y + j * dv.y, z: r0.z + i * du.z + j * dv.z };
-        let R = 38, G = 58, B = 68;   // sky
-        if (r.z < 0) {
-          const k = -pos.z / r.z, gx = pos.x + k * r.x, gy = pos.y + k * r.y;
-          const dist = k * Math.sqrt(r.x * r.x + r.y * r.y + r.z * r.z);
-          // How much ground this pixel covers, east and north.
-          const q = pos.z / (r.z * r.z);
-          const wx = q * Math.max(Math.abs(r.x * du.z - du.x * r.z), Math.abs(r.x * dv.z - dv.x * r.z));
-          const wy = q * Math.max(Math.abs(r.y * du.z - du.y * r.z), Math.abs(r.y * dv.z - dv.y * r.z));
-          const odd = 0.5 - 0.5 * squareWave(gx / 50, Math.max(wx / 50, 1e-6)) * squareWave(gy / 50, Math.max(wy / 50, 1e-6));
-          const f = Math.min(1, dist / 4000);
-          const lit = woods.some((q) => (gx - q[0]) * (gx - q[0]) + (gy - q[1]) * (gy - q[1]) < q[2] * q[2]) ? 0.55 : 1;
-          R = (30 + 14 * odd) * lit * (1 - f) + 38 * f; G = (50 + 22 * odd) * (lit + 1) / 2 * (1 - f) + 58 * f; B = (34 + 12 * odd) * lit * (1 - f) + 68 * f;
-        }
-        const o = 4 * (j * BW + i);
-        d[o] = R; d[o + 1] = G; d[o + 2] = B; d[o + 3] = 255;
-      }
-    }
-    camBuf.getContext("2d").putImageData(camImg, 0, 0);
-    ctx.imageSmoothingEnabled = true; ctx.drawImage(camBuf, 0, 0, w, h);
+    const cam = camQuat(s), pos = { x: s.e, y: s.n, z: Math.max(1, s.alt) };
+    if (!cam3d || !cam3d(ctx, w, h, c, pos, cam)) { ctx.fillStyle = "#4d5f35"; ctx.fillRect(0, 0, w, h); }
     const sx = w / c.widthPx, sy = h / c.heightPx;
-    // targets
-    ctx.font = FONT(600, 12 * dpr);
+    // Corner marks around each target: green while the camera has it.
+    ctx.font = FONT(600, 12 * dpr); ctx.lineJoin = "round";
     c.targets.forEach((tg, i) => {
-      const truth = { x: tg.trueE, y: tg.trueN, z: 0 };
-      const p = Sim.projectRaw(c, pos, cam, truth);
+      const p = Sim.projectRaw(c, pos, cam, { x: tg.trueE, y: tg.trueN, z: 1 });
       if (p.depth <= 0 || p.u < -20 || p.u > c.widthPx + 20 || p.v < -20 || p.v > c.heightPx + 20) return;
-      const x = p.u * sx, y = p.v * sy, sz = Math.max(3, Math.min(14, 2500 / p.depth)) * dpr;
-      ctx.fillStyle = C.bad; ctx.fillRect(x - sz / 2, y - sz / 2, sz, sz);
-      const label = targetLabel(i);
+      const x = p.u * sx, y = p.v * sy;
       const inside = p.u >= 0 && p.u < c.widthPx && p.v >= 0 && p.v < c.heightPx;
-      const range = Math.hypot(truth.x - pos.x, truth.y - pos.y, pos.z);
-      if (inside && s.camSeen > 0 && range <= 3000) {
-        // detection box
-        const b = sz + 8 * dpr, q = 4 * dpr;
-        ctx.strokeStyle = C.friendly; ctx.lineWidth = 1.5 * dpr;
-        ctx.beginPath();
-        for (const [cx, cy, dx, dy] of [[-1, -1, 1, 1], [1, -1, -1, 1], [1, 1, -1, -1], [-1, 1, 1, -1]]) {
-          const X = x + cx * b / 2, Y = y + cy * b / 2;
-          ctx.moveTo(X + dx * q, Y); ctx.lineTo(X, Y); ctx.lineTo(X, Y + dy * q);
-        }
-        ctx.stroke();
-        ctx.fillStyle = C.friendly;
-      } else ctx.fillStyle = C.text;
-      ctx.fillText(label, x + sz / 2 + 7 * dpr, y - sz / 2);
+      const seen = inside && s.camSeen > 0 && Math.hypot(tg.trueE - pos.x, tg.trueN - pos.y, pos.z) <= 3000;
+      const b = Math.max(14 * dpr, 6 * w / p.depth), q = 4 * dpr;
+      const marks = new Path2D();
+      for (const [cx, cy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const X = x + cx * b / 2, Y = y + cy * b / 2;
+        marks.moveTo(X - cx * q, Y); marks.lineTo(X, Y); marks.lineTo(X, Y - cy * q);
+      }
+      const label = targetLabel(i), color = seen ? "#b6f58c" : "#ffd9cf";
+      ctx.strokeStyle = "rgba(10,18,12,.8)"; ctx.lineWidth = 3.5 * dpr; ctx.stroke(marks); ctx.strokeText(label, x + b / 2 + 5 * dpr, y - b / 2 + 4 * dpr);
+      ctx.strokeStyle = ctx.fillStyle = color; ctx.lineWidth = 1.5 * dpr; ctx.stroke(marks); ctx.fillText(label, x + b / 2 + 5 * dpr, y - b / 2 + 4 * dpr);
     });
     // crosshair
-    ctx.strokeStyle = "rgba(211,227,213,.55)"; ctx.lineWidth = 1 * dpr;
+    ctx.strokeStyle = "rgba(255,255,255,.7)"; ctx.lineWidth = 1 * dpr;
     const cx = w / 2, cy = h / 2, g = 6 * dpr, L2 = 16 * dpr;
     ctx.beginPath();
     ctx.moveTo(cx - L2, cy); ctx.lineTo(cx - g, cy); ctx.moveTo(cx + g, cy); ctx.lineTo(cx + L2, cy);
     ctx.moveTo(cx, cy - L2); ctx.lineTo(cx, cy - g); ctx.moveTo(cx, cy + g); ctx.lineTo(cx, cy + L2);
     ctx.stroke();
   }
+
+  // ---- large camera pictures over the map: every aircraft's, or one on its own
+  let camsOpen = false, camSolo = -1, camDrawn = "";
+  const camAimText = (s) => (s.ended ? "Landed" : s.camAim < 0 ? run.search && !foundBy(t) ? "Searching the ground ahead" : "Looking ahead" : targetLabel(s.camAim));
+  const camCount = () => (run && run.team ? run.team.vehicles.length : 1);
+  function openCams(on, solo = -1) {
+    camsOpen = on; camSolo = camCount() > 1 ? solo : -1;
+    $("camsBtn").setAttribute("aria-pressed", String(on));
+    $("cams").hidden = !on;
+    $("mapStyle").hidden = $("followBtn").hidden = $("fitBtn").hidden = on;
+    const names = run && run.team ? run.team.vehicles.map((v) => v.name) : ["UAV-1"];
+    $("cams").innerHTML = !on ? "" : names.map((name, i) => camSolo >= 0 && camSolo !== i ? "" :
+      `<button type="button" data-cam="${i}" ${names.length < 2 ? "disabled" : `title="${camSolo < 0 ? `Show only ${esc(name)}` : "Show all the cameras"}"`}><canvas></canvas><span><b>${esc(name)}</b> <i></i></span></button>`).join("");
+    layoutCams();
+    if (run) render();
+  }
+  // As many columns as make the pictures largest.
+  function layoutCams() {
+    const box = $("cams"), n = box.children.length;
+    if (!camsOpen || !n) return;
+    let best = 0, cols = 1;
+    for (let k = 1; k <= n; k++) {
+      const rows = Math.ceil(n / k), w = Math.min((box.clientWidth - 24 - 8 * (k - 1)) / k, (box.clientHeight - 68 - 8 * (rows - 1)) / rows * 16 / 9);
+      if (w > best) { best = w; cols = k; }
+    }
+    box.style.gridTemplateColumns = `repeat(${cols}, ${Math.floor(best)}px)`;
+  }
+  $("camsBtn").addEventListener("click", () => openCams(!camsOpen));
+  $("camView").addEventListener("click", () => openCams(true, run.team ? run.team.vi : -1));
+  $("cams").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-cam]");
+    if (!b) return;
+    const i = +b.dataset.cam;
+    if (camSolo < 0) selectVehicle(i);
+    openCams(true, camSolo < 0 ? i : -1);
+    const again = $("cams").querySelector(`[data-cam="${i}"]`); if (again) again.focus();
+  });
+  function drawCams(s) {
+    // Nothing moved since the last frame: the pictures on screen still stand.
+    const key = [runs.indexOf(run), t, run.team ? run.team.vi : 0, camsOpen, camSolo, $("cams").clientWidth, $("cams").clientHeight, $("camView").clientWidth, window.devicePixelRatio].join();
+    if (key === camDrawn) return;
+    camDrawn = key;
+    $("camView").hidden = camsOpen;
+    if (!camsOpen) { drawCamView($("camView"), s); return; }
+    for (const b of $("cams").children) {
+      const i = +b.dataset.cam, q = run.team && i !== run.team.vi ? sample({ frames: run.team.vehicles[i].frames }, F, t) : s;
+      drawCamView(b.firstChild, q);
+      b.querySelector("i").textContent = q.ended ? "Landed" : `${q.alt.toFixed(0)} m. ${camAimText(q)}`;
+    }
+  }
   function updateCamPanel(s) {
     const on = hasCam(run);
     $("camSection").hidden = !on;
     $("keyCam").hidden = $("keyTgt").hidden = !on;
-    if (!on) return;
-    drawCamView(s);
-    $("vCamAim").textContent = s.ended ? "–" : s.camAim < 0 ? run.search ? "Searching the ground ahead" : "No target: looking ahead"
-      : targetLabel(s.camAim);
+    $("camsBtn").hidden = !on;
+    if (!on) { if (camsOpen) openCams(false); return; }
+    drawCams(s);
+    $("vCamAim").textContent = s.ended ? "–" : camAimText(s);
     const pan = ((s.camPan + 540) % 360) - 180;
     $("vCamGimbal").textContent = s.ended ? "–"
       : `${Math.abs(pan).toFixed(0)}° ${Math.abs(pan) < 0.5 ? "ahead" : pan > 0 ? "right" : "left"}, ${Math.abs(s.camTilt).toFixed(0)}° ${s.camTilt < 0 ? "up (at its limit)" : "down"}`;
@@ -3032,6 +3258,7 @@ self.onmessage = (e) => {
     $("coords").hidden = true;
     setTimeout(updateTileNote, 0);
     document.body.dataset.mode = m;
+    if (camsOpen && m !== "replay") openCams(false);
     $("modeReplay").setAttribute("aria-pressed", String(m === "replay"));
     $("modePlan").setAttribute("aria-pressed", String(m === "plan"));
     $("modeMc").setAttribute("aria-pressed", String(m === "mc"));
@@ -3061,7 +3288,7 @@ self.onmessage = (e) => {
     if (!run) { mctx.clearRect(0, 0, mw, mh); return; }
     const s = sample(run, F, t);
     if (follow) { view.cx = s.e; view.cy = s.n; }
-    drawReplay(s);
+    if (!camsOpen) drawReplay(s);
     if (pw) drawProfile();
     updatePanels(s);
   }
@@ -3086,6 +3313,7 @@ self.onmessage = (e) => {
     [pw, ph] = sizeCanvas(prof, pctx);
     [cw, chh] = sizeCanvas(mcChart, mcctx);
     if (first) fitMission();
+    layoutCams();
     render();
   }
   const ro = new ResizeObserver(resizeAll);

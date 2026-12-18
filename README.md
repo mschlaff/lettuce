@@ -34,8 +34,8 @@ Missions sit on a real OpenStreetMap map, so waypoints are real places at real d
 | Team of 4, **50% radio loss** and UAV-1's radio dead from 0:50 | 38% of messages get through; the rest of the team covers UAV-1's share, all 8 visited by 2:18 |
 | **Camera target localization**: 4 targets, really 32 m on average from where they were reported | each located to 3.3 m on average (0.9 m with a calibrated compass) from 50 to 70 sightings |
 | Team of 3, **camera sightings pooled** across aircraft | all 8 targets located, 3.1 m on average |
-| **Search and supply drop**: a lost hiker somewhere in 2.3 km², 30% of it under trees, 5 rocks and stumps that look like them, light gusts (200 hiding places) | 1 aircraft: supplies delivered in 90% of flights, typically 12 min after launch. 3 aircraft: 90%, typically 6 min. They land 10 m away (median) |
-| Same search, **the finder's engine fails** before it can drop | a teammate takes over the drop; supplies land 6 m away |
+| **Search and supply drop**: a lost hiker somewhere in 2.3 km², 30% of it under trees, 5 rocks and stumps that look like them, light gusts (200 hiding places) | 1 aircraft: supplies delivered in 90% of flights, typically 11 min after launch. 3 aircraft: 90%, typically 5 min. They land 10 m away (median), about 2 min after the first glimpse |
+| Same search, **the finder's engine fails** before it can drop | a teammate takes over the drop; supplies land 19 m away |
 | **Four-way crossing**: 4 aircraft meet in the middle | each aircraft assigned the target across from it: closest approach 186 m with traffic avoidance, **12 m** without |
 
 The browser and C++ engines produce identical flights for all of these, to 0.0000 m, including the sensor noise and every dropped radio message.
@@ -128,7 +128,7 @@ The planner's **Copy mission JSON** gives a file the C++ simulator flies identic
     - **Ticks along the bottom:** waypoints being reached.
 19. **Background map.** Dark map, street map or none. The map appears when the flight has a real-world origin, with the OpenStreetMap credit in the bottom-right corner. Hover over the map to read the latitude and longitude under the cursor.
 
-**Camera** (in the right rail, and on the map). The cyan outline on the map is the patch of ground in the camera's picture, with a dotted line to its centre. Small red squares are where the targets really are, and a cyan × is where the camera placed each one, shown once the aircraft has been there (zoom in to read how far off it was). The panel draws the picture itself: the ground as a 50 m checkerboard, the targets, and a green box around each one being located. Under it: what the camera is pointed at, the gimbal angles, and how many targets have been located so far.
+**Camera** (in the right rail, and on the map). The cyan outline on the map is the patch of ground in the camera's picture, with a dotted line to its centre. Small red squares are where the targets really are, and a cyan × is where the camera placed each one, shown once the aircraft has been there (zoom in to read how far off it was). The panel draws the picture itself in simple 3D shapes: trees, rocks, houses and the targets, with a green box around each one being located. Click it, or press **Cameras** above the map, for large pictures: every aircraft's at once, or click one to see it alone. In a search, the trees stand where the simulation's woods are and the lookalikes are rocks; everything else is only there to look at and hides nothing from the aircraft. Under it: what the camera is pointed at, the gimbal angles, and how many targets have been located so far.
 
 ### Plan mission mode
 
@@ -534,17 +534,21 @@ Running a team from the command line:
 
 ![Three aircraft searching for a hiker among trees](docs/search.png)
 
-*UAV-2 is circling a possible hiker under trees. Orange crosses are lookalikes already checked and ruled out; green bands are strips already searched.*
+*UAV-2 has found the hiker and is turning onto its supply run. Orange crosses are lookalikes already checked and ruled out; green bands are strips already searched.*
+
+![The cameras of all three aircraft](docs/cameras.png)
+
+*All three cameras at once, as UAV-2 comes in low over the trees to drop the supplies.*
 
 Somewhere in an area there is a lost hiker, or a campsite. The flight software gets the corners of the area and nothing else: the seed decides where they are, where the trees grow, and where the lookalikes lie, and the aircraft have to see them. It works with one aircraft or a team of up to 6, and every aircraft carries one supply package.
 
 1. **Sweep.** The area is cut into parallel strips, a little narrower than the camera's view, and shared out in neighbouring blocks. Strips are closer together than the aircraft can turn, so it flies every other one going out and the rest coming back. The camera looks ahead and 45° down. If the first sweep finds nobody, a second goes over the area crossways.
 2. **Spot.** In each camera frame with the hiker in view, the chance of spotting them grows with how many pixels tall they are: about 19% for a 1.7 m person from 250 m up, 41% for a 3 m tent. Three sightings and the aircraft breaks off. Once its first sweep is done, it also goes back to check anything it glimpsed only once or twice.
-3. **Check.** It circles the spot. Each look is noisy evidence for or against, and it keeps circling until it is 99% sure, for up to three circles. A rock or stump is ruled out, the team hears about it by radio, and the search goes on. Seeing the spot from every side also cancels the compass error that limits a single pass (see *What limits it* above), which puts the hiker within 1 m or so instead of 3.
-4. **Drop.** It flies a run into the wind at 60 m, predicts at every step where the package would land if it let go now, and releases when that point is level with the hiker. More than 20 m off to one side, it goes around instead.
-5. **The team.** Everyone else stops searching and heads home, then circles until the supplies are away. If the dropping aircraft fails first, the nearest teammate takes over. If an aircraft fails while searching, its strips are shared out again.
+3. **Check.** It circles the spot. Each look is noisy evidence for or against, and it keeps circling until it is 99% sure, for at least half a circle (so it has seen the spot from two sides) and up to three. A rock or stump is ruled out, the team hears about it by radio, and the search goes on. Seeing the spot from every side also cancels the compass error that limits a single pass (see *What limits it* above), which puts the hiker within 1 m or so instead of 3.
+4. **Drop.** It goes straight into a 1.2 km run into the wind, down to 60 m, predicts at every step where the package would land if it let go now, and releases when that point is level with the hiker. More than 20 m off to one side, it goes around instead.
+5. **The team.** Each aircraft has its own height, 40 m apart, all the way home, and only the one making the drop leaves it, waiting for anyone below to be well clear first. Everyone else stops searching and heads home, then circles until the supplies are away. If the dropping aircraft fails first, the nearest teammate takes over. If an aircraft fails while searching, its strips are shared out again.
 
-The package free-falls for one second, then comes down at 6 m/s under a parachute, drifting with the real wind. The flight software only has its own estimate of the wind, averaged over 30 s, since a gust is gone long before the package lands. In steady wind supplies land 1 m away (median), with light gusts 10 m, and in a 13 m/s wind with 2 m/s gusts 22 m.
+The package free-falls for one second, then comes down at 6 m/s under a parachute, drifting with the real wind. The flight software only has its own estimate of the wind, averaged over 30 s, since a gust is gone long before the package lands. In steady wind supplies land 2 m away (median), with light gusts 10 m, and in a 13 m/s wind with 2 m/s gusts 23 m.
 
 ### Trees and lookalikes
 
@@ -554,13 +558,15 @@ Three aircraft, 200 hiding places each:
 
 | Ground under trees | Lookalikes | Supplies delivered | Typical time | Fooled by a lookalike |
 | --- | --- | --- | --- | --- |
-| none | 5 | 99% | 5.4 min | 0% |
-| 30% | 5 | 90% | 6.3 min | 1% |
-| 60% | 5 | 82% | 7.3 min | 2% |
-| 80% | 5 | 74% | 8.3 min | 2.5% |
-| 30% | 20 | 88.5% | 7.1 min | 4% |
+| none | 5 | 99% | 4.9 min | 0.5% |
+| 30% | 5 | 89.5% | 5.4 min | 1.5% |
+| 60% | 5 | 82% | 6.6 min | 2% |
+| 80% | 5 | 73.5% | 7.7 min | 3.5% |
+| 30% | 20 | 85.5% | 6.3 min | 7% |
 
-Nearly every failure is a hiker under trees that no camera ever saw, in either sweep. The rest are wrong calls: under trees there are fewer looks to go on, so now and then a stump passes for a hiker, or the real hiker is ruled out.
+Nearly every failure is a hiker under trees that no camera ever saw, in either sweep. The rest are wrong calls: under trees there are fewer looks to go on, so now and then a stump passes for a hiker, or the real hiker is ruled out. Circling longer before the drop would make wrong calls rarer, and the supplies later.
+
+**Keeping apart.** Six aircraft searching 2.3 km² is crowded: in 600 flights they came inside the 120 m / 30 m separation limit 11 times. In 200 flights each, teams of 2, 3 and 4 never did, and a team of 5 did once.
 
 **What it leaves out:** the ground is flat, so no hills hide anyone. Apart from the trees, each camera frame is an independent chance, which is kinder than real life. The camera never mixes up two things lying close together. Trees don't catch the parachute. The aircraft doesn't get lighter when it drops the package, and the hiker stays put.
 
@@ -685,7 +691,7 @@ For a search, add `"search": {"subject": "hiker", "altitude": 250, "dropAltitude
 | `include/lettuce/json.hpp`, `src/json.cpp` | Small dependency-free JSON parser |
 | `include/lettuce/math.hpp` | `Vec3`, `Quat`, angle wrapping, units |
 | `web/engine.js` | JavaScript port of all of the above |
-| `web/viewer.html` | Browser console: planner, replay and Monte Carlo (vanilla JS + canvas), OpenStreetMap basemap and place search |
+| `web/viewer.html` | Browser console: planner, replay and Monte Carlo (vanilla JS, canvas and WebGL), OpenStreetMap basemap and place search |
 | `include/lettuce/team.hpp`, `src/team.cpp` | Team layer: radio with packet loss, target auction and re-allocation, traffic avoidance |
 | `examples/` | Example missions: the 200 km long-range loop, the four-way crossing, a crowded random team mission, and a team working out of radio range of each other |
 | `tools/parity.js`, `tools/parity_suite.sh`, `tools/mc_parity.js`, `tools/team_parity.js` | C++ vs JavaScript parity checks |
